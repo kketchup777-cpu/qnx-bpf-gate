@@ -1,0 +1,12 @@
+--- a/vm/ubpf_jit_support.c
++++ b/vm/ubpf_jit_support.c
+@@ -196,7 +196,9 @@
+     arc4random_buf(&random_value, sizeof(random_value));
+ #else
+     // Generic fallback: use standard rand (not cryptographically secure)
++#if !(defined(__GNUC__) || defined(__clang__))
+     ensure_seed_initialized();
++#endif
+     random_value = ((uint64_t)rand() << 32) | (uint64_t)rand();
+ #endif
+ 
