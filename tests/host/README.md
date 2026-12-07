@@ -4,15 +4,22 @@ Host-only checks added on `opus/integration`. They read text; none of them build
 
 | File | What it checks | Wired into `eval.sh` |
 |---|---|---|
-| `audit_4_6_i.sh` | Every line of the given text files (code blocks included) for published time values, rates, resource figures and OS comparisons. Exemptions: `[C]`, `(quoted)`, and main's `EXEMPT_MARK` from `verify_claims.py`. | not yet (plan item C12; on `818af68` it reports 12 lines, see `docs/COMPLIANCE_4_6_I.md` §5.2) |
+| `audit_4_6_i.sh` | Every line of the given text files (code blocks included) for published time values, rates, resource figures and OS comparisons. Exemptions: `[C]`, `(quoted)`, and main's `EXEMPT_MARK` from `verify_claims.py`. | yes, on the HTML the dashboard just generated (`dash:audit-4-6-i`, `dash:renders-gateway-telemetry`) |
 | `audit_4_6_i.test.sh` | The audit catches 6 planted claims and passes 5 clean lines, so it can fail. | not yet (C12) |
+| `lint_secpol_class.sh` | `class can_gate { … }` in `secpol/gate.pol` equals the permission names `sg_gate_qnx.c` looks up with `secpol_get_permission()`. Prints `SKIP` (exit 0) while the C side has no lookup yet, so "no verdict" cannot read as "verified". | yes (`secpol:class-matches-binding`) |
+| `lint_secpol_class.test.sh` | The lint fails in both directions, ignores comments and unrelated string literals, and does not invent a verdict when one side is missing (12 cases). | yes (`secpol:lint-self-test`) |
 
 Run:
 
 ```sh
 tests/host/audit_4_6_i.test.sh
 tests/host/audit_4_6_i.sh $(git ls-files '*.md' '*.txt' '*.json' '*.toml' '*.yml' '*.pol' '*.spec')
+tests/host/lint_secpol_class.test.sh
+tests/host/lint_secpol_class.sh
 ```
+
+Nothing in this folder compiles or runs the gateway or the CLI; each script reads
+text. A check that needs the built binary lives in `eval.sh`.
 
 ## What was not ported here, and why
 

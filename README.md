@@ -80,7 +80,7 @@ a CRC error masking a verifier bug means the verifier is untested.
 |---|---|---|
 | `resmgr_attach` / `io_write` / `devctl` | `c_gateway/src/sg_gate_qnx.c` | one auditable entry point; no shared-memory backdoor |
 | `SCHED_FIFO` prio 63 dispatch thread | same | a flooding client cannot starve the decision loop |
-| `secpol` | `secpol/gate.pol` | the untrusted client type can do exactly one thing: open `/dev/can-gate` and write |
+| `secpol` types, `allow_attach`, custom class `can_gate` | `secpol/gate.pol` | only a process the policy names may attach the gate's paths, and the untrusted client type holds `send` and nothing else — no `observe`, no `load`, no `latch`, no `clear` [C11, T4] |
 | `ham` | same | a killed gateway restarts **and comes up latched**, not fail-open |
 | Message passing (`io_write` reply, `devctl`) | same | host UI needs no shared memory |
 | Microkernel isolation | whole design | safety logic is OS-free (`sg_gate.c` has zero OS includes), so the same code is tested on the host |
@@ -96,13 +96,14 @@ c_gateway/include/      frozen ABI + contracts shared with the Rust tool
 c_gateway/src/          the gateway: crypto, VM, state machine, QNX + POSIX drivers
 c_gateway/tests/        C unit + conformance suites
 c_gateway/qnx_stub/     host-only syntax shims (never used in a QNX build)
-rust_cli/               sealed-gate-cli — keys, spec compiler, SBOM, attacks, view
+rust_cli/               sealed-gate-cli — keys, spec compiler, SBOM, attacks, view, --html
 dbc/                    synthetic DBC + two reference policy specs
 secpol/                 QNX security policy + install instructions
 docs/                   ARCHITECTURE, CONTRACTS, COMPLIANCE, AI_DISCLOSURE
 eval.sh                 the frozen verification gate
 sabotage.py             37 adversarial fault-injection cases
 verify_claims.py        §4.6(i) language + metric-provenance gate
+tests/host/             host-only text checks: §4.6(i) audit, secpol class lint
 qnx_build.sh            SDP 8.0 cross-build (skips cleanly without Docker)
 ```
 
@@ -134,7 +135,8 @@ and its actual verification status.
 | Hot-swap policy load via `devctl` | same · `gate_io_devctl`, `SG_DCMD_CANGATE_POLICY_LOAD` | **pending target verification** |
 | `SCHED_FIFO` dispatch priority | same · `SchedSet(0, SG_SCHED_PRIO, SCHED_FIFO, NULL)` | **pending target verification** |
 | `ham` restart supervision | same · `sg_qnx_ham_attach` | **pending target verification** |
-| `secpol` confinement | `secpol/gate.pol` | **pending target verification** |
+| `secpol` confinement | `secpol/gate.pol` (documented grammar, cited) | **pending target verification** (T4); only the class/binding join is host-checked |
+| Torque Envelope Gate dashboard (one self-contained HTML file) | `rust_cli/src/html.rs` · `view --html` | **verified on host** (golden structure test + §4.6(i) audit over the generated page) |
 | eBPF interpreter, verifier, loader | `c_gateway/src/sg_vm.c` | **verified on host** (unit + sabotage suites) |
 | Ed25519 / SHA-256 policy provenance | `c_gateway/src/sg_ed25519.c`, `sg_sign.c` | **verified on host** (RFC 8032 + FIPS vectors) |
 | Fail-safe latch, counter integrity | `c_gateway/src/sg_gate.c` | **verified on host** (sabotage gate cases) |
@@ -143,7 +145,7 @@ and its actual verification status.
 Exact remaining target steps (`docs/COMPLIANCE.md` §5):
 
 ```bash
-# 0. prerequisites (see secpol/README.md §2.0 for the verified detail)
+# 0. prerequisites (see secpol/README.md §1 for the learning-then-secure workflow)
 #    - Docker Desktop running with linux/amd64 emulation
 #      (confirmed here: `docker run --rm --platform linux/amd64 alpine:3.20 uname -m`
 #       prints x86_64 on an aarch64 engine)
