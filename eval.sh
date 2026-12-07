@@ -250,6 +250,26 @@ check_that "sabotage:min-20-cases" \
      awk '{ exit (\$1 >= 20) ? 0 : 1 }'"
 
 # ---------------------------------------------------------------------------
+section "6b. QNX cross-build script degrades cleanly without an SDP"
+# ---------------------------------------------------------------------------
+# These are offline checks: no registry access, no image pull, no SDK. They pin
+# the property Neon asked for — a missing QNX SDK must produce an actionable
+# message and exit 0, never a raw shell error and never a fabricated toolchain.
+check_that "qnx:script-syntax" "sh -n qnx_build.sh"
+check_that "qnx:exits-0-without-sdp" \
+  "./qnx_build.sh >/dev/null 2>&1; test \$? -eq 0"
+check_that "qnx:reports-skipped-not-silent" \
+  "./qnx_build.sh 2>&1 | grep -q '^SKIPPED:'"
+check_that "qnx:no-fabricated-sdk" \
+  "! git ls-files | grep -qiE '(^|/)(qcc|qnxsdp-env\\.sh)\$'"
+check_that "qnx:platform-flag-is-amd64" \
+  "grep -q -- '--platform linux/amd64' qnx_build.sh"
+check_that "qnx:credential-helper-handled" \
+  "grep -q 'docker-credential-desktop' qnx_build.sh"
+check_that "qnx:docs-target-steps-pending" \
+  "grep -qi 'pending target verification' README.md"
+
+# ---------------------------------------------------------------------------
 section "7. claims / compliance verification"
 # ---------------------------------------------------------------------------
 check_that "claims:no-os-benchmark-language" "python3 verify_claims.py --repo ."

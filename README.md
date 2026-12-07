@@ -143,8 +143,16 @@ and its actual verification status.
 Exact remaining target steps (`docs/COMPLIANCE.md` §5):
 
 ```bash
-# 1. cross-compile for QNX 8.0 aarch64le (needs SDP 8.0 in the docker-mac container)
-./qnx_build.sh              # prints SKIPPED while /var/run/docker.sock is absent
+# 0. prerequisites (see secpol/README.md §2.0 for the verified detail)
+#    - Docker Desktop running with linux/amd64 emulation
+#      (confirmed here: `docker run --rm --platform linux/amd64 alpine:3.20 uname -m`
+#       prints x86_64 on an aarch64 engine)
+#    - docker login gitlab.com   (the SDP image is credentialed; anonymous pull = 403)
+#    - QNX SDP 8.0 installed into the container via QNX Software Center so that
+#      /opt/qnx800/qnxsdp-env.sh exists  (manual + licensed; never faked)
+
+# 1. cross-compile for QNX 8.0 aarch64le
+./qnx_build.sh              # prints SKIPPED + the exact missing step, exit 0
 
 # 2. boot a QEMU aarch64le image and install the binary
 mkqnximage --type=qemu --arch=aarch64le

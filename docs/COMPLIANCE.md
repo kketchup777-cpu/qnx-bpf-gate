@@ -99,11 +99,47 @@ As of the last commit on `main`:
 * Execution on QNX 8.0 `aarch64le` in QEMU.
 * `secpol` enforcement, `ham` restart, or `resmgr` attachment on a real target.
 
-`qnx_build.sh` exits 0 with an explicit `SKIPPED` line when Docker's socket is
-absent, so the missing step is visible in the build log rather than silently
-assumed. `README.md` §"Evidence of QNX Use" marks each target-side claim as
-`pending target verification` until it has been executed, and the exact
+`qnx_build.sh` exits 0 with an explicit `SKIPPED` line whenever the toolchain
+is unusable, so the missing step is visible in the build log rather than
+silently assumed. `README.md` §"Evidence of QNX Use" marks each target-side
+claim as `pending target verification` until it has been executed, and the exact
 remaining commands are listed there.
+
+### Docker Desktop readiness, verified 2026-12-07
+
+Docker Desktop `29.2.1` is running on this host with a `linux/aarch64` engine,
+and `linux/amd64` emulation is confirmed working, which is what the SDP needs
+(it ships an x86_64 host toolchain):
+
+```
+$ docker info --format 'OSType={{.OSType}} Arch={{.Architecture}} Version={{.ServerVersion}}'
+OSType=linux Arch=aarch64 Version=29.2.1
+
+$ docker run --rm --platform linux/amd64 alpine:3.20 uname -m
+x86_64
+```
+
+Two host facts that make a naive script fail, both handled by `qnx_build.sh`:
+
+* The `docker` CLI lives at `/usr/local/bin/docker` (a symlink into the app
+  bundle) but is absent from a GUI-launched or minimal `PATH`.
+* Docker Desktop ships `docker-credential-desktop` **beside its CLI**, not on
+  `PATH`. Without that directory on `PATH`, every registry operation fails with
+  `exec: docker-credential-desktop: executable file not found`. The script adds
+  the CLI's own directory to `PATH` before touching a registry.
+
+Still genuine blockers, and *not* worked around by fabricating anything:
+
+* The SDP image `gitlab.com/qnx/projects/docker-mac` is not present locally, and
+  pulling it requires GitLab credentials (`docker login gitlab.com`). A pull
+  attempt without them returns `403 Forbidden` from GitLab's sign-in redirect.
+  The script reports that with the exact remedy rather than retrying blindly.
+* The myQNX licence and the QNX Software Center download are manual, licensed
+  steps. An image that runs but carries no `/opt/qnx800/qnxsdp-env.sh` is
+  detected by a pre-flight container run and refused with a numbered list of
+  next steps — the script will not substitute, download or synthesise a QNX
+  SDK, and `eval.sh` asserts that no `qcc` or `qnxsdp-env.sh` is ever
+  committed.
 
 ## 5. What we will add when the target is available
 

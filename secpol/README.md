@@ -284,7 +284,35 @@ Two specific items the host check cannot settle:
   condition flags and an action. Confirm the SDP's `sys/ham.h` (some releases
   ship `ham.h` at a different path).
 
-### 7.1 Cross-slice note: the sealed-header constant (resolved)
+### 2.0 Cross-build prerequisites (verified 2026-12-07)
+
+`qnx_build.sh` will tell you which of these is missing, in order, and exits 0
+with a `SKIPPED:` line rather than failing a build that has nothing to build
+against.
+
+1. **Docker Desktop running**, `linux/amd64` emulation available. On this host:
+   `docker info` reports `OSType=linux Arch=aarch64 Version=29.2.1`, and
+   `docker run --rm --platform linux/amd64 alpine:3.20 uname -m` prints
+   `x86_64`, so the SDP's x86_64 host toolchain can execute under emulation.
+2. **Docker CLI and credential helper reachable.** The CLI is at
+   `/usr/local/bin/docker`; `docker-credential-desktop` sits next to the real
+   binary in `/Applications/Docker.app/Contents/Resources/bin`. With that
+   directory off `PATH`, every pull fails with
+   `exec: docker-credential-desktop: executable file not found`.
+   `qnx_build.sh` adds the CLI's own directory to `PATH` automatically.
+3. **Access to the SDP image.** `gitlab.com/qnx/projects/docker-mac` requires
+   authentication; an anonymous `docker pull` returns `403 Forbidden` from
+   GitLab's sign-in redirect. Run `docker login gitlab.com` first, then
+   `QNX_PULL=1 ./qnx_build.sh`.
+4. **A myQNX licence and the SDP 8.0 install.** Sign in to myQNX, accept the QNX
+   Everywhere non-commercial licence (keep only one active licence per account),
+   then install Linux 64-bit Host Tools + SDP 8.0 via QNX Software Center so
+   that `/opt/qnx800/qnxsdp-env.sh` exists inside the container. This step is
+   manual and licensed; the scripts deliberately do not automate or fake it.
+   If the image runs but has no SDK, `qnx_build.sh`'s pre-flight detects that and
+   prints these steps instead of dying on a missing `source` target.
+
+## 7.1 Cross-slice note: the sealed-header constant (resolved)
 
 Earlier in this slice's work, `c_gateway/include/sg_sign.h` asserted
 `sizeof(sg_seal_hdr_t) == SG_SEAL_HEADER_LEN == 152` while the struct measured

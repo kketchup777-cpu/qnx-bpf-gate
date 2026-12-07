@@ -20,6 +20,18 @@
 #   STAGE       staging dir                 (default staging)
 #   OBJ         object dir                  (default build-qnx)
 #   SEALED      sealed policy to stage      (default build/active.sealed)
+#
+# Notes on registry access (macOS, Docker Desktop):
+#   * The SDP image lives on GitLab, so `QNX_PULL=1` needs a `docker login
+#     gitlab.com` (or a GitLab deploy token) in that Docker credential store.
+#     Without it GitLab answers the manifest HEAD with a 403 and there is
+#     nothing this script can do — it reports that and exits 0.
+#   * Docker Desktop ships `docker-credential-desktop` beside its CLI, not on
+#     PATH. That helper is added to PATH below, because otherwise *any* pull
+#     fails with "exec: docker-credential-desktop: executable file not found".
+#   * The SDP itself (myQNX licence + QNX Software Center download) is a manual
+#     step. This script never fetches, fabricates or substitutes a QNX SDK: an
+#     image that merely looks like the SDP is detected and refused below.
 
 set -eu
 
@@ -109,7 +121,28 @@ elif [ "$QNX_PULL" = 1 ]; then
     if ! PULL_OUT=$("$DOCKER" pull --platform linux/amd64 \
                         "$SDP_IMAGE:$SDP_TAG" 2>&1); then
         say "$PULL_OUT" | tail -5
-        skip "cannot obtain the SDP image $SDP_IMAGE:$SDP_TAG (docker pull failed)"
+        case "$PULL_OUT" in
+            *403*|*Forbidden*|*unauthorized*|*Unauthorized*|*"sign_in"*)
+                say ""
+                say "The registry refused the request. GitLab serves this image"
+                say "only to authenticated clients, so the pull needs credentials:"
+                say "  docker login gitlab.com          # account or deploy token"
+                say "Then re-run: QNX_PULL=1 ./qnx_build.sh"
+                say "Alternatively preload a local SDP image and pass SDP_IMAGE/SDP_TAG."
+                skip "cannot obtain $SDP_IMAGE:$SDP_TAG — registry requires authentication (403)"
+                ;;
+            *credential*)
+                say ""
+                say "The Docker credential helper is missing or not executable."
+                say "  Docker Desktop keeps it at:"
+                say "    /Applications/Docker.app/Contents/Resources/bin/docker-credential-desktop"
+                say "  Add that directory to PATH, or fix credsStore in ~/.docker/config.json."
+                skip "cannot obtain $SDP_IMAGE:$SDP_TAG — Docker credential helper unavailable"
+                ;;
+            *)
+                skip "cannot obtain the SDP image $SDP_IMAGE:$SDP_TAG (docker pull failed)"
+                ;;
+        esac
     fi
 else
     # Absent image and no opt-in to a multi-GB pull. This is a toolchain-
@@ -144,6 +177,41 @@ run_in_sdp() {
     fi
 }
 
+# Pre-flight the *inside* of the image. A container that runs but carries no
+# QNX SDK must produce an actionable message, not a raw
+# "can't open .../qnxsdp-env.sh". This is the case a half-configured
+# docker-mac image hits, and the case Neon asked to fail cleanly on.
+if [ "$MODE" = docker ]; then
+    set +e
+    PREFLIGHT=$("$DOCKER" run --rm --platform linux/amd64 \
+                    -v "$REPO_DIR":/work:ro \
+                    -w /work \
+                    -e QNX_ENV="$QNX_ENV" \
+                    "$SDP_IMAGE:$SDP_TAG" \
+                    sh -c 'if [ -r "$QNX_ENV" ]; then echo "sdk-env: present"; else echo "sdk-env: ABSENT"; fi; command -v qcc >/dev/null 2>&1 && echo "qcc: on-path" || echo "qcc: not-on-path"; ls -d /opt/qnx800 /opt/qnx8* 2>/dev/null | head -3' 2>&1)
+    PREFLIGHT_RC=$?
+    set -e
+    if [ "$PREFLIGHT_RC" -ne 0 ]; then
+        say "$PREFLIGHT" | tail -5
+        skip "cannot execute the SDP container ($SDP_IMAGE:$SDP_TAG); see the error above"
+    fi
+    if say "$PREFLIGHT" | grep -q 'sdk-env: ABSENT'; then
+        say ""
+        say "SDP container has no QNX SDK at $QNX_ENV."
+        say "Next steps (manual, on purpose — the SDP is licensed material):"
+        say "  1. Sign in to myQNX and accept the QNX Everywhere non-commercial"
+        say "     licence; keep only ONE active licence on the account."
+        say "  2. In QNX Software Center (inside the linux/amd64 container or via"
+        say "     the QSC CLI), install the Linux 64-bit Host Tools + SDP 8.0"
+        say "     into /opt/qnx800 so that $QNX_ENV exists."
+        say "  3. Or point QNX_ENV at the qnxsdp-env.sh of an existing SDP, or"
+        say "     set SDP_IMAGE/SDP_TAG to an image that already has one."
+        say "  4. Re-run: ./qnx_build.sh"
+        skip "QNX SDP 8.0 not installed in the container (no $QNX_ENV) — nothing to compile against"
+    fi
+    say "toolchain: SDP environment found in the container"
+fi
+
 # The build body. Kept in one quoted string so native and container runs execute
 # byte-identical commands (one build definition, two execution environments).
 BUILD_BODY='
@@ -151,7 +219,16 @@ set -eu
 
 say() { printf "%s\n" "$*"; }
 
-command -v qcc >/dev/null 2>&1 || { say "ERROR: qcc not found after sourcing $QNX_ENV"; exit 1; }
+if ! command -v qcc >/dev/null 2>&1; then
+    say "ERROR: qcc not found after sourcing $QNX_ENV"
+    say ""
+    say "The SDP environment script ran but put no compiler on PATH, which means"
+    say "the QNX 8.0 Host Tools are not installed in this container (or QNX_ENV"
+    say "points at the wrong file). Install the SDP via QNX Software Center so"
+    say "that \$QNX_ENV/bin/qcc exists, or set SDP_IMAGE/SDP_TAG to an image that"
+    say "already carries the Host Tools. Nothing was built; nothing was modified."
+    exit 1
+fi
 say "qcc:       $(command -v qcc)"
 say "qcc ver:   $(qcc -V 2>&1 | head -1 || true)"
 
