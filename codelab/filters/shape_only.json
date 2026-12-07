@@ -1,0 +1,4 @@
+[
+  {"note": "spoof from infotainment passes (v1 does not look at the port)", "can_id": "0x120", "dlc": 2, "ingress": 2, "torque_cnm": 900, "expect": "PASS"},
+  {"note": "short steering frame",                                          "can_id": "0x120", "dlc": 1, "ingress": 1, "torque_cnm": 10,  "expect": "DROP:3"}
+]

@@ -1,0 +1,1 @@
+[{"note": "+3.00 Nm, inside", "can_id": "0x120", "dlc": 2, "ingress": 1, "torque_cnm": 300, "expect": "PASS"}, {"note": "-3.00 Nm, inside", "can_id": "0x120", "dlc": 2, "ingress": 1, "torque_cnm": -300, "expect": "PASS"}, {"note": "other ID from infotainment", "can_id": "0x3E0", "dlc": 8, "ingress": 2, "expect": "PASS"}]
