@@ -22,3 +22,8 @@ node_modules/
 # QNX cross-build staging
 staging/
 .eval-logs
+
+# Stray object / scratch files must never be committed
+*.o
+*.a
+tailout.txt
