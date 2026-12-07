@@ -1382,13 +1382,23 @@ static int sg_cmd_probe(int argc, char **argv)
 
         sg_probe_detail(detail, sizeof detail, name);
         if (res.verdict != SG_VERDICT_FAULT) {
-            /* Tag a clean verdict so `detail` is unambiguous at a glance. */
-            char tagged[64];
+            /* Tag a clean verdict so `detail` is unambiguous at a glance.
+             *
+             * Build into a buffer big enough for the prefix PLUS the longest
+             * status name, then copy at most sizeof detail. The previous form
+             * wrote "verdict_%s" into a 64-byte temporary and copied back into
+             * a 64-byte buffer, which gcc 12 correctly flagged as a possible
+             * truncation under -Werror on the QNX target. */
+            char tagged[96];
+            int  n;
 
-            (void)snprintf(tagged, sizeof tagged, "verdict_%s", detail);
-            memcpy(detail, tagged, sizeof detail < sizeof tagged ? sizeof detail
-                                                                 : sizeof tagged);
-            detail[sizeof detail - 1u] = '\0';
+            n = snprintf(tagged, sizeof tagged, "verdict_%s", detail);
+            if (n > 0) {
+                size_t take = (size_t)n < sizeof detail ? (size_t)n
+                                                        : sizeof detail - 1u;
+                memcpy(detail, tagged, take);
+                detail[take] = '\0';
+            }
         }
         printf("PROBE load=%d verify=%d verdict=%d rule=%d insn=%d fault=%d "
                "detail=%s\n",

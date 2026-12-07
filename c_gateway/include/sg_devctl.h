@@ -92,9 +92,12 @@
  * supplies constant macros for this; in the static-check build they come from
  * qnx_stub/devctl.h. Using them (rather than the runtime functions) is what
  * lets these assertions be evaluated by the compiler at all. */
+/* The real <devctl.h> provides get_device_direction()/get_device_command() as
+ * MACROS over the direction bits, and no _DCMD_DIR/_DCMD_CMD at all, so both
+ * build modes can use the same spelling. */
 #if defined(__QNX__)
-#  define SG_DEV_DIR(d) _DCMD_DIR(d)
-#  define SG_DEV_CMD(d) _DCMD_CMD(d)
+#  define SG_DEV_DIR(d) get_device_direction((unsigned)(d))
+#  define SG_DEV_CMD(d) get_device_command((unsigned)(d))
 #else
 #  define SG_DEV_DIR(d) SG_STUB_DEV_DIR(d)
 #  define SG_DEV_CMD(d) SG_STUB_DEV_CMD(d)
@@ -111,10 +114,20 @@ _Static_assert(SG_DEV_DIR(SG_QNX_DCMD_LATCH_CLEAR) == DEVDIR_TO,
 _Static_assert(SG_DEV_DIR(SG_QNX_DCMD_STATS) == DEVDIR_FROM,
                "STATS must return data to the client");
 
-/* The command number must survive encoding, so a driver can switch on it
- * without caring about the direction bits. */
-_Static_assert(SG_DEV_CMD(SG_QNX_DCMD_STATS) == 0x05u,
-               "the command number must be recoverable");
+/* get_device_command() returns the low 16 bits, which pack the CLASS byte and
+ * the command byte together -- not just the command. Verified against the real
+ * SDP header: get_device_command(__DIOF(_DCMD_MISC,0x02,int)) ==
+ * ((_DCMD_MISC << 8) | 0x02). The driver therefore switches on
+ * SG_DEV_CMD(SG_QNX_DCMD_x) consistently on both sides rather than on a bare
+ * command byte, and this assertion pins that packing. */
+_Static_assert(SG_DEV_CMD(SG_QNX_DCMD_STATS) == ((_DCMD_MISC << 8) | 0x05u),
+               "command number must pack class and command");
+_Static_assert(SG_DEV_CMD(SG_QNX_DCMD_POLICY_LOAD) == ((_DCMD_MISC << 8) | 0x01u),
+               "command number must pack class and command");
+/* Distinct commands must not collide once the class is packed in. */
+_Static_assert(SG_DEV_CMD(SG_QNX_DCMD_STATS) !=
+               SG_DEV_CMD(SG_QNX_DCMD_POLICY_INFO),
+               "commands must remain distinguishable");
 
 /* A load must not be mistakable for a read: this is the specific inversion
  * that D2 would have produced. */

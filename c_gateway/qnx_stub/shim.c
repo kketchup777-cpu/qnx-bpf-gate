@@ -25,30 +25,31 @@
 
 /* The direction is the top SG_STUB_IOC_DIRBITS bits; the command number is the
  * low SG_STUB_IOC_NRBITS bits; the type sits between them. */
+/* The bodies below copy the real QNX 8.0 macro definitions verbatim (verified
+ * against the SDP <devctl.h> at T1), so an assertion that passes on the host
+ * means the same thing on the target. */
 uint32_t get_device_direction(uint32_t dcmd)
 {
-    return (dcmd >> SG_STUB_IOC_DIRSHIFT) & SG_STUB_IOC_DIRMASK;
+    return dcmd & DEVDIR_TOFROM;
 }
 
 uint32_t get_device_command(uint32_t dcmd)
 {
-    return (dcmd >> SG_STUB_IOC_NRSHIFT) &
-           ((1u << SG_STUB_IOC_NRBITS) - 1u);
+    return dcmd & DEVDIR_CMD_MASK;
 }
 
+/* The class byte sits between the command byte and the size field. */
 uint32_t get_device_type(uint32_t dcmd)
 {
-    return (dcmd >> SG_STUB_IOC_TYPESHIFT) & SG_STUB_IOC_TYPEMASK;
+    return (dcmd >> 8) & 0xFFu;
 }
 
 size_t get_device_size(uint32_t dcmd)
 {
-    return (size_t)((dcmd >> SG_STUB_IOC_SIZESHIFT) &
-                    ((1u << SG_STUB_IOC_SIZEBITS) - 1u));
+    return (size_t)((dcmd & ~DEVDIR_TOFROM) >> 16);
 }
 
 uint32_t get_device_combine(uint32_t dcmd, int dir)
 {
-    return (uint32_t)((dcmd & ~(SG_STUB_IOC_DIRMASK << SG_STUB_IOC_DIRSHIFT)) |
-                      ((uint32_t)dir << SG_STUB_IOC_DIRSHIFT));
+    return (dcmd & ~DEVDIR_TOFROM) | ((uint32_t)dir & DEVDIR_TOFROM);
 }

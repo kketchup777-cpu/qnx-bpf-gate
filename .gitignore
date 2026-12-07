@@ -19,8 +19,15 @@ dist/
 node_modules/
 .env
 
-# QNX cross-build staging
+# QNX cross-build output. Contains licensed QNX objects/binaries: NEVER commit,
+# never publish. (Neon, 2026-12-07: qnx-sdp:8.0 is a local-only image.)
+build-qnx/
 staging/
+*.sealed
+keys/
+output/
+ifs.bin
+
 .eval-logs
 
 # Stray object / scratch files must never be committed

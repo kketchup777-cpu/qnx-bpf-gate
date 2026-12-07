@@ -266,10 +266,13 @@ section "6b. QNX cross-build script degrades cleanly without an SDP"
 # the property Neon asked for — a missing QNX SDK must produce an actionable
 # message and exit 0, never a raw shell error and never a fabricated toolchain.
 check_that "qnx:script-syntax" "sh -n qnx_build.sh"
-check_that "qnx:exits-0-without-sdp" \
+# The script must exit 0 in BOTH worlds: toolchain present (it builds) and
+# toolchain absent (it prints SKIPPED). Which world this machine is in is not
+# this check's business -- that is what "degrades cleanly" means.
+check_that "qnx:exits-0-either-way" \
   "./qnx_build.sh >/dev/null 2>&1; test \$? -eq 0"
-check_that "qnx:reports-skipped-not-silent" \
-  "./qnx_build.sh 2>&1 | grep -q '^SKIPPED:'"
+check_that "qnx:reports-outcome-not-silent" \
+  "./qnx_build.sh 2>&1 | grep -qE '^(SKIPPED:|BUILD OK)'"
 check_that "qnx:no-fabricated-sdk" \
   "! git ls-files | grep -qiE '(^|/)(qcc|qnxsdp-env\\.sh)\$'"
 check_that "qnx:platform-flag-is-amd64" \
@@ -309,6 +312,28 @@ check_that "qnx:ham-arm-tool-sources" \
   "test -f c_gateway/src/sg_ham_arm.c"
 check_that "qnx:ham-headers-real-path" \
   "grep -q 'include <ha/ham.h>' c_gateway/src/sg_gate_qnx.c"
+
+# --- T1: real cross-build against the SDP, when the image is present -------
+# This is the check that turns "syntax-checked against stubs" into "compiles
+# against the licensed QNX 8.0 headers". It is skipped, loudly, when the local
+# image is absent (the image holds licensed material and is never committed).
+if docker image inspect qnx-sdp:8.0 >/dev/null 2>&1 ||
+   /usr/local/bin/docker image inspect qnx-sdp:8.0 >/dev/null 2>&1; then
+  check_that "t1:cross-build-aarch64le" \
+    "SDP_IMAGE=qnx-sdp SDP_TAG=8.0 ./qnx_build.sh 2>&1 | grep -q 'BUILD OK'"
+  check_that "t1:four-aarch64-binaries" \
+    "for b in can-gate sgctl sgsend sg-ham-arm; do \
+        file staging/bin/\$b | grep -q 'ARM aarch64' || exit 1; done"
+  check_that "t1:qnx-elf-interpreter" \
+    "file staging/bin/can-gate | grep -q 'ldqnx-64'"
+  check_that "t1:no-licensed-artifacts-tracked" \
+    "test \$(git ls-files | grep -cE '^(staging|build-qnx)/') -eq 0"
+else
+  skip "t1:cross-build-aarch64le" "qnx-sdp:8.0 image absent"
+  skip "t1:four-aarch64-binaries" "qnx-sdp:8.0 image absent"
+  skip "t1:qnx-elf-interpreter" "qnx-sdp:8.0 image absent"
+  skip "t1:no-licensed-artifacts-tracked" "qnx-sdp:8.0 image absent"
+fi
 
 # ---------------------------------------------------------------------------
 section "7. claims / compliance verification"

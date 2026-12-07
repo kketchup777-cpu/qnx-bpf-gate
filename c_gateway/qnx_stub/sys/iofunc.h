@@ -33,11 +33,21 @@ typedef struct _sg_stub_timespec {
     int64_t tv_nsec;
 } sg_stub_timespec_t;
 
+/* VERIFIED at T1 against the real <sys/iofunc.h>:
+ * { flags, conf, dev, blocksize, funcs, power, size, ext_flags, timeres,
+ *   reserved[4] }. There is no `pathconf` member, and `dev` is a dev_t (an
+ * integer), not a void*. */
 typedef struct _iofunc_mount {
-    uint32_t flags;
-    uint32_t conf;
-    int32_t  (*pathconf)(resmgr_context_t *, void *);
-    void    *dev;
+    uint32_t        flags;
+    uint32_t        conf;
+    dev_t           dev;
+    int32_t         blocksize;
+    void           *funcs;
+    void           *power;
+    size_t          size;
+    uint32_t        ext_flags;
+    uint32_t        timeres;
+    uint64_t        reserved[4];
 } iofunc_mount_t;
 
 /* iofunc_attr_t. The gate sets/reads: mode, nbytes, mount. Field NAMES are

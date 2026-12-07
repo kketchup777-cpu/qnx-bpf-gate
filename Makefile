@@ -34,7 +34,8 @@ LIB_SRCS := \
 	$(SRC)/sg_ed25519.c \
 	$(SRC)/sg_sign.c \
 	$(SRC)/sg_vm.c \
-	$(SRC)/sg_gate.c
+	$(SRC)/sg_gate.c \
+	$(SRC)/sg_io_posix.c
 
 HOST_SRCS := $(LIB_SRCS) $(SRC)/sg_gate_posix.c
 LIB_OBJS  := $(LIB_SRCS:$(SRC)/%.c=$(BUILD)/obj/%.o)

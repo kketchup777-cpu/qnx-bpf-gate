@@ -38,8 +38,19 @@ set -eu
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$REPO_DIR"
 
-SDP_IMAGE=${SDP_IMAGE:-gitlab.com/qnx/projects/docker-mac}
-SDP_TAG=${SDP_TAG:-latest}
+# Default to the locally-built SDP image when it is present (Neon built
+# qnx-sdp:8.0 on 2026-12-07), otherwise the upstream docker-mac image. The local
+# image holds licensed QNX material and must never be pushed or published.
+DEFAULT_SDP_IMAGE=gitlab.com/qnx/projects/docker-mac
+if docker image inspect qnx-sdp:8.0 >/dev/null 2>&1 || \
+   /usr/local/bin/docker image inspect qnx-sdp:8.0 >/dev/null 2>&1; then
+    DEFAULT_SDP_IMAGE=qnx-sdp
+    DEFAULT_SDP_TAG=8.0
+else
+    DEFAULT_SDP_TAG=latest
+fi
+SDP_IMAGE=${SDP_IMAGE:-$DEFAULT_SDP_IMAGE}
+SDP_TAG=${SDP_TAG:-$DEFAULT_SDP_TAG}
 QNX_ENV=${QNX_ENV:-/opt/qnx800/qnxsdp-env.sh}
 QNX_PULL=${QNX_PULL:-0}
 STAGE=${STAGE:-staging}
@@ -237,11 +248,14 @@ mkdir -p "$OBJ" "$STAGE/bin" "$STAGE/secpol" "$STAGE/lib" "$STAGE/etc/sealed-sdv
 # --- cross-compile -----------------------------------------------------------
 # Makefile.qnx excludes sg_gate_posix.c (host driver) and includes the QNX
 # driver; C99, -Wall -Wextra -Werror, aarch64le.
+# `install` builds everything (resmgr + the C4/C5 tools) and stages the whole
+# tree, so the demo does not need a second manual copy step.
 make -f Makefile.qnx \
     QCC=qcc \
     OBJ="$OBJ" \
     STAGE="$STAGE" \
-    all
+    SEALED="${SEALED:-build/active.sealed}" \
+    install
 
 # --- verify the binary actually exists before reporting anything ------------
 if [ ! -f "$STAGE/bin/can-gate" ]; then

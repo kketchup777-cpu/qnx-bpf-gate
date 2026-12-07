@@ -47,25 +47,30 @@
  *      devctl(POLICY_LOAD).
  */
 
-/* Forward declaration is REQUIRED, not stylistic: RESMGR_OCB_T is pasted into
- * every handler prototype in the resource-manager headers, and an unqualified
- * `struct sg_ocb` inside a function parameter list would declare a *new*
- * incomplete type whose scope is that prototype (-Wvisibility, and on some
- * compilers a silent mismatch). Declaring the tag at file scope first makes all
- * of those prototypes refer to the one type completed further below, after
- * <sys/iofunc.h> has defined iofunc_ocb_t. */
-struct sg_ocb;
-
-/* RESMGR_OCB_T must be defined before the resource-manager headers are read, so
- * that every handler and the function tables are generated with our own OCB
- * type. struct sg_ocb is completed further down. */
-#define RESMGR_OCB_T struct sg_ocb
+/* No OCB extension. The previous code defined RESMGR_OCB_T == struct sg_ocb to
+ * give one connection a single-shot "policy bytes" mode, so a policy could be
+ * pushed with write() as well as devctl(). Integration plan C2 removes that mode
+ * (policy loads are devctl-only), and with it the reason to extend the OCB. We
+ * now use the library's default OCB, which is also what the real QNX headers
+ * expect: RESMGR_OCB_T is IOFUNC_OCB_T.
+ *
+ * This mattered: the hand-written stub let us redefine RESMGR_OCB_T, but in the
+ * real sys/iofunc.h any driver-supplied value must be *complete before*
+ * <sys/iofunc.h> is read, because RESMGR_OCB_T is pasted into
+ * iofunc_ocb_calloc()'s prototype. Defining it after the include is a type
+ * conflict (T1 caught this and 6 further errors). */
 
 #if defined(__QNX__)
 
-/* Real QNX 8.0 headers, in the order a resource manager needs them. */
+/* Real QNX 8.0 headers, in the order a resource manager needs them.
+ *
+ * <sys/types.h> FIRST: under -D__EXT_QNX it is what defines iov_t (from
+ * __IOVEC_T) and msg_t. Including it later in the file left iov_t undefined and
+ * turned SETIOV into an implicit declaration -- a T1 finding, not a guess. */
+#  include <sys/types.h>
 #  include <sys/sched.h>
 #  include <sys/neutrino.h>
+#  include <sys/process.h>
 #  include <sys/dispatch.h>
 #  include <sys/resmgr.h>
 #  include <sys/iofunc.h>
@@ -110,6 +115,8 @@ struct sg_ocb;
 #  include <string.h>
 #  include <sys/types.h>
 #  include <unistd.h>
+#  include <sys/neutrino.h>
+#  include <sys/process.h>
 
 #  include "sg_sys.h"
 #  include "sg_devctl.h"
@@ -149,19 +156,6 @@ static void sg_qnx_ham_armed_externally(void);
 
 /* OCB kinds. A connection is in FRAME mode unless devctl armed it for a single
  * policy write (D2). */
-#  define SG_OCB_KIND_FRAMES 0u
-#  define SG_OCB_KIND_POLICY 0x53475044u /* "SGPD" */
-
-/* ------------------------------------------------------------------------- */
-/* Extended OCB (D2)                                                          */
-/* ------------------------------------------------------------------------- */
-
-/* iofunc_ocb_t MUST be the first member: the library and the iofunc_* helpers
- * cast an OCB pointer back to iofunc_ocb_t*. */
-struct sg_ocb {
-    iofunc_ocb_t ocb;  /* MUST be first; do not reorder */
-    uint32_t     kind; /* SG_OCB_KIND_FRAMES | SG_OCB_KIND_POLICY */
-};
 
 /* ------------------------------------------------------------------------- */
 /* Module state                                                               */
@@ -311,35 +305,6 @@ static void sg_qnx_ham_armed_externally(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Per-OCB state (iofunc hooks)                                               */
-/* ------------------------------------------------------------------------- */
-
-/* iofunc_ocb_calloc()/iofunc_ocb_free() are the documented extension points for
- * a driver whose RESMGR_OCB_T is bigger than the default OCB. They are called
- * once per open()/close(), never on the frame path. */
-RESMGR_OCB_T *iofunc_ocb_calloc(resmgr_context_t *ctp, iofunc_attr_t *attr)
-{
-    struct sg_ocb *ocb;
-
-    (void)ctp;
-    (void)attr;
-
-    ocb = (struct sg_ocb *)calloc((size_t)1, sizeof(*ocb));
-    if (ocb == NULL)
-    {
-        errno = ENOMEM;
-        return NULL;
-    }
-    ocb->kind = SG_OCB_KIND_FRAMES;
-    return ocb;
-}
-
-void iofunc_ocb_free(RESMGR_OCB_T *ocb)
-{
-    free(ocb);
-}
-
-/* ------------------------------------------------------------------------- */
 /* Connect functions                                                          */
 /* ------------------------------------------------------------------------- */
 
@@ -355,14 +320,15 @@ void iofunc_ocb_free(RESMGR_OCB_T *ocb)
  * producer's writes start failing with ENOENT and the platform loses its single
  * enforcement point. */
 static int sg_qnx_connect_unlink(resmgr_context_t *ctp, io_unlink_t *msg,
-                                 RESMGR_OCB_T *ocb);
+                                 RESMGR_HANDLE_T *handle, void *reserved);
 
 static int sg_qnx_connect_unlink(resmgr_context_t *ctp, io_unlink_t *msg,
-                                 RESMGR_OCB_T *ocb)
+                                 RESMGR_HANDLE_T *handle, void *reserved)
 {
     (void)ctp;
     (void)msg;
-    (void)ocb;
+    (void)handle;
+    (void)reserved;
     return EACCES;
 }
 
@@ -370,14 +336,17 @@ static int sg_qnx_connect_unlink(resmgr_context_t *ctp, io_unlink_t *msg,
  * ENOSYS keeps `mv`/`rm` failing loudly instead of suggesting "not supported
  * here, try elsewhere". */
 static int sg_qnx_connect_rename(resmgr_context_t *ctp, io_rename_t *msg,
-                                 RESMGR_OCB_T *ocb);
+                                 RESMGR_HANDLE_T *handle,
+                                 io_rename_extra_t *extra);
 
 static int sg_qnx_connect_rename(resmgr_context_t *ctp, io_rename_t *msg,
-                                 RESMGR_OCB_T *ocb)
+                                 RESMGR_HANDLE_T *handle,
+                                 io_rename_extra_t *extra)
 {
     (void)ctp;
     (void)msg;
-    (void)ocb;
+    (void)handle;
+    (void)extra;
     return EACCES;
 }
 
@@ -387,35 +356,6 @@ static int sg_qnx_connect_rename(resmgr_context_t *ctp, io_rename_t *msg,
 
 static int sg_qnx_io_write(resmgr_context_t *ctp, io_write_t *msg,
                            RESMGR_OCB_T *ocb);
-
-/* Reads the client payload of an io_write_t with resmgr_msgread(), which is
- * correct for both inline (small) and multipart (combined/segmented) writes.
- * Returns the payload byte count, or -1 with errno set. */
-static int sg_qnx_write_payload(resmgr_context_t *ctp, io_write_t *msg,
-                                uint8_t *dst, size_t cap);
-
-static int sg_qnx_write_payload(resmgr_context_t *ctp, io_write_t *msg,
-                                uint8_t *dst, size_t cap)
-{
-    uint32_t nbytes = msg->i.nbytes;
-
-    if ((size_t)nbytes > cap)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    if (nbytes == 0u)
-    {
-        return 0;
-    }
-    if (resmgr_msgread(ctp, dst, (size_t)nbytes, sizeof(io_write_t))
-        != (int)nbytes)
-    {
-        errno = EIO;
-        return -1;
-    }
-    return (int)nbytes;
-}
 
 static int sg_qnx_io_write(resmgr_context_t *ctp, io_write_t *msg,
                            RESMGR_OCB_T *ocb)
@@ -428,48 +368,7 @@ static int sg_qnx_io_write(resmgr_context_t *ctp, io_write_t *msg,
     {
         return ENODEV;
     }
-    if (ocb == NULL)
-    {
-        sg_qnx_fail(g, "io_write: no OCB (library misconfigured)", 0);
-        return EINVAL;
-    }
-
-    /* ---- path A: devctl armed this connection for one policy blob -------- */
-    if (ocb->kind == SG_OCB_KIND_POLICY)
-    {
-        int              got;
-        int              rc;
-        sg_policy_info_t info;
-
-        /* Single-shot: disarm first, so a failed load can never leave the
-         * connection interpreting CAN frames as policy bytes (or vice versa). */
-        ocb->kind = SG_OCB_KIND_FRAMES;
-
-        if (nbytes == 0u)
-        {
-            return EINVAL;
-        }
-        got = sg_qnx_write_payload(ctp, msg, sg_load_buf,
-                                   sizeof(sg_load_buf));
-        if (got < 0)
-        {
-            sg_qnx_fail(g, "policy write: payload unreadable", errno);
-            return errno;
-        }
-        rc = sg_gate_load_policy(g, sg_load_buf, (size_t)got);
-        sg_gate_policy_info(g, &info);
-        (void)fprintf(stderr,
-                      "can-gate: policy write: rc=%d gen=%u insn=%u latched=%u\n",
-                      rc, info.generation, info.insn_count, info.latched);
-        if (rc != 0)
-        {
-            /* sg_gate_load_policy() already latched with the precise reason
-             * (SG_PANIC_TAMPER / _VERIFIER / _INSN_BUDGET). */
-            return EINVAL;
-        }
-        _IO_SET_WRITE_NBYTES(ctp, nbytes);
-        return _RESMGR_NOREPLY;
-    }
+    (void)ocb;   /* default iofunc OCB; policy loads are devctl-only (C2) */
 
     /* ---- path B: frame stream -------------------------------------------- */
     if ((nbytes == 0u) || ((nbytes % frame_sz) != 0u))
@@ -587,7 +486,12 @@ static int sg_qnx_devctl_reply(resmgr_context_t *ctp, io_devctl_t *msg,
         (void)memcpy(dst, out, out_len);
     }
     msg->o.ret_val = ret_val;
-    msg->o.nbytes = (int32_t)out_len;
+    /* o.nbytes is _Uint32t (unsigned) in the QNX 8.0 iomsg header, and out_len
+     * is at most one fixed struct (~64 B), so this never truncates. Clamp and
+     * convert once, explicitly. */
+    msg->o.nbytes = (out_len > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)out_len;
+    /* SETIOV lives in <sys/neutrino.h>; out_len is size_t, and the iovec length
+     * is size_t, so no narrowing happens here. */
     SETIOV(ctp->iov + 0, &msg->o, sizeof(msg->o) + out_len);
     return _RESMGR_NOREPLY;
 }
@@ -600,13 +504,8 @@ static int sg_qnx_devctl_payload(resmgr_context_t *ctp, io_devctl_t *msg,
 static int sg_qnx_devctl_payload(resmgr_context_t *ctp, io_devctl_t *msg,
                                  void *dst, size_t cap)
 {
-    int32_t nbytes = msg->i.nbytes;
+    uint32_t nbytes = (uint32_t)msg->i.nbytes;
 
-    if (nbytes < 0)
-    {
-        errno = EINVAL;
-        return -1;
-    }
     if ((size_t)nbytes > cap)
     {
         errno = EINVAL;
@@ -658,20 +557,17 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         int              rc;
         sg_policy_info_t info;
 
-        if (ocb == NULL)
-        {
-            sg_qnx_fail(g, "devctl(POLICY_LOAD): no OCB", 0);
-            return EINVAL;
-        }
+        (void)ocb;
 
-        /* nbytes == 0 is the arming form: put this connection's OCB into
-         * single-shot policy mode so the (large) blob can be streamed with a
-         * plain write() instead of one oversized devctl message. */
+        /* One-step load only (integration plan C3: "one-step load with
+         * verify-then-swap, no CAS"). The old two-step arming form -- a
+         * zero-length POLICY_LOAD putting the OCB into write() mode, then
+         * streaming bytes -- is gone with the OCB extension, so a zero-length
+         * request is simply a malformed policy. */
         if (msg->i.nbytes == 0)
         {
-            ocb->kind = SG_OCB_KIND_POLICY;
-            sg_gate_policy_info(g, &info);
-            return sg_qnx_devctl_reply(ctp, msg, 0, &info, sizeof(info));
+            sg_qnx_fail(g, "devctl(POLICY_LOAD): empty policy", 0);
+            return EINVAL;
         }
 
         got = sg_qnx_devctl_payload(ctp, msg, sg_load_buf,
@@ -879,36 +775,47 @@ static void sg_qnx_setup_funcs(void)
     sg_resmgr_attr.msg_max_size =
         (unsigned)(sizeof(io_devctl_t) + SG_MAX_POLICY_BYTES)
         + SG_QNX_MSG_OVERHEAD;
-    sg_resmgr_attr.msg_condition = NULL;
+    /* The real resmgr_attr_t is { flags, nparts_max, msg_max_size,
+     * other_func, reserved[4] } -- there is no msg_condition member (T1 caught
+     * this). Leaving other_func NULL means unhandled I/O messages go to the
+     * library default. */
+    sg_resmgr_attr.other_func = NULL;
 }
 
-static void sg_qnx_setup_attr(struct sched_param *param);
+static void sg_qnx_setup_attr(void);
 
 /* Attribute for /dev/can-gate: a character-style control node owned by root,
  * group-writable, never world-accessible. secpol is the real boundary; the mode
  * bits are defence in depth for a policy-less boot.
  *
- * QNX 8.0 signature:
- *   int iofunc_attr_init(iofunc_attr_t *attr, mode_t mode, struct stat *dir,
- *                        struct sched_param *sched_param);
- * Passing dir == NULL is the documented "no backing directory" case for a
- * driver-created node; `param` supplies the dispatch priority. */
-static void sg_qnx_setup_attr(struct sched_param *param)
+ * The real QNX 8.0 signature (verified against the SDP header, T1):
+ *   void iofunc_attr_init(iofunc_attr_t *attr, mode_t mode,
+ *                         iofunc_attr_t *dattr, struct _client_info *info);
+ * NOT (mode, struct stat *dir, struct sched_param *): that was the stub's
+ * invention. Passing dattr == NULL means the attribute is not derived from a
+ * directory, which is the correct case for a driver-created node, and info ==
+ * NULL skips the client-derived permission adjustment.
+ *
+ * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_attr_init.html */
+static void sg_qnx_setup_attr(void)
 {
     (void)memset(&sg_attr, 0, sizeof(sg_attr));
     (void)memset(&sg_mount, 0, sizeof(sg_mount));
 
+    /* The real iofunc_mount_t has { flags, conf, dev, blocksize, funcs, power,
+     * size, ext_flags, timeres, reserved[4] } -- no `pathconf` member, and
+     * `dev` is a dev_t (an integer), not a pointer (both T1 findings). */
     sg_mount.flags = 0u;
     sg_mount.conf = 0u;
-    sg_mount.pathconf = NULL;
-    sg_mount.dev = NULL;
+    sg_mount.dev = 0;
+    sg_mount.blocksize = 0;
 
     /* S_IFCHR | owner rw | group rw | no world access. */
-    (void)iofunc_attr_init(&sg_attr,
-                           (mode_t)(S_IFCHR | S_IRUSR | S_IWUSR
-                                    | S_IRGRP | S_IWGRP),
-                           NULL /* dir: no backing directory */,
-                           param /* dispatch priority */);
+    iofunc_attr_init(&sg_attr,
+                     (mode_t)(S_IFCHR | S_IRUSR | S_IWUSR
+                              | S_IRGRP | S_IWGRP),
+                     NULL /* dattr: not derived from a directory */,
+                     NULL /* info: no client-derived adjustment */);
     sg_attr.mount = &sg_mount;
     sg_attr.nbytes = 0ull; /* control device: no seekable content */
 }
@@ -1000,7 +907,7 @@ int sg_qnx_run(const sg_runtime_t *rt)
 
     /* 4. Attach the node. */
     sg_qnx_setup_funcs();
-    sg_qnx_setup_attr(&param);
+    sg_qnx_setup_attr();
 
     if (resmgr_attach(sg_dpp,            /* dispatch handle                  */
                       &sg_resmgr_attr,   /* nparts_max/msg_max_size/flags    */

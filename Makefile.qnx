@@ -49,7 +49,13 @@ WARN := -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion \
 
 # QNX 8.0 sysroot includes come from the SDP environment; qnx_stub/ is NEVER on
 # this path (it is a host-only syntax shim — see c_gateway/qnx_stub/*.h).
-QNX_CFLAGS := $(CSTD) $(WARN) -O2 $(QNX_FLAGS) -I $(INC)
+# _QNX_SOURCE is the documented switch that enables the QNX extension surface
+# (iov_t, SETIOV, msg_t, the POSIX-optional bits). Verified on the real SDP:
+# sys/platform.h defines __EXT_QNX when _QNX_SOURCE is set, and *undefines* it
+# when _POSIX_C_SOURCE is set without _QNX_SOURCE -- so the earlier
+# -D_POSIX_C_SOURCE was actively hiding the API we need. Do not add
+# -D_POSIX_C_SOURCE here; QNX gives POSIX 2008 by default.
+QNX_CFLAGS := $(CSTD) $(WARN) -O2 $(QNX_FLAGS) -I $(INC) -D_QNX_SOURCE=1
 QNX_LDFLAGS := $(QNX_FLAGS)
 
 # libsgate: every platform-neutral object. sg_gate_posix.c is EXCLUDED (it is the
@@ -62,6 +68,7 @@ LIB_SRCS := \
 	$(SRC)/sg_sign.c \
 	$(SRC)/sg_vm.c \
 	$(SRC)/sg_gate.c \
+	$(SRC)/sg_io_posix.c \
 	$(SRC)/sg_gate_qnx.c
 
 # Entry point. slice C's sg_main.c is the host CLI; on the target it is a valid
@@ -100,22 +107,29 @@ tools: $(CTL) $(SEND) $(HARM)
 # The three tools link against libsgate for the header-only pieces they need
 # (frame layout, seal sizes) plus the shared JSONL parser that lives in
 # sg_main.c. They deliberately do NOT link sg_gate_qnx.c: they are clients.
-$(OBJ)/libgate-core.a: $(LIB_OBJS)
-	ar rcs $@ $(filter-out $(OBJ)/sg_gate_qnx.o,$(LIB_OBJS))
+# `ar` is not on PATH in the SDP container, but the cross-binutils are. Derive
+# the right one from QNX_VARIANT so the archive is a real aarch64le one.
+# Plain ':=' not '?=': GNU make predefines AR=ar, so ?= would never take effect
+# and plain `ar` is absent from the SDP container.
+AR       := aarch64-unknown-nto-qnx8.0.0-ar
 
+$(OBJ)/libgate-core.a: $(LIB_OBJS)
+	$(AR) rcs $@ $(filter-out $(OBJ)/sg_gate_qnx.o,$(LIB_OBJS))
+
+# The tools must use the QNX flags (include path, _QNX_SOURCE, warnings), not
+# the host Makefile's CFLAGS.
 $(OBJ)/sg_parse.o: $(SRC)/sg_main.c $(INC)/sg_abi.h $(INC)/sg_gate.h
 	@mkdir -p $(OBJ)
-	$(QCC) $(QNX_FLAGS) $(CFLAGS) -c $< -o $@
+	$(QCC) $(QNX_CFLAGS) -DSG_NO_MAIN=1 -Wno-unused-function -c $< -o $@
 
 $(CTL): $(SRC)/sg_ctl.c $(INC)/sg_devctl.h $(OBJ)/libgate-core.a
-	$(QCC) $(QNX_FLAGS) $(CFLAGS) $< $(OBJ)/libgate-core.a -o $@
+	$(QCC) $(QNX_CFLAGS) $< $(OBJ)/libgate-core.a -o $@
 
 $(SEND): $(SRC)/sg_send.c $(OBJ)/sg_parse.o $(OBJ)/libgate-core.a
-	$(QCC) $(QNX_FLAGS) $(CFLAGS) $< $(OBJ)/sg_parse.o \
-	    $(OBJ)/libgate-core.a -o $@
+	$(QCC) $(QNX_CFLAGS) $< $(OBJ)/sg_parse.o $(OBJ)/libgate-core.a -o $@
 
 $(HARM): $(SRC)/sg_ham_arm.c
-	$(QCC) $(QNX_FLAGS) $(CFLAGS) $< -lham -o $@
+	$(QCC) $(QNX_CFLAGS) $< -lham -o $@
 
 help:
 	@printf '%s\n' \
@@ -147,7 +161,7 @@ $(BIN): $(LIB_OBJS) $(MAIN_OBJS)
 	@mkdir -p $(OBJ)
 	$(QCC) $(QNX_LDFLAGS) $(LIB_OBJS) $(MAIN_OBJS) -o $@
 
-install: all
+install: all lib
 	@mkdir -p $(STAGE)/bin $(STAGE)/secpol $(STAGE)/lib \
 	          $(STAGE)/etc/sealed-sdv
 	cp -f $(BIN) $(STAGE)/bin/can-gate

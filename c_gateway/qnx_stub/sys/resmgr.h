@@ -120,15 +120,16 @@ typedef union {
     struct _io_devctl {
         uint16_t type;
         uint16_t combine_len;
-        int32_t  dcmd;
-        int32_t  nbytes;
-        int32_t  zero;
+        uint32_t dcmd;
+        uint32_t nbytes;
+        uint32_t zero;
     } i;
+    /* VERIFIED at T1 against <sys/iomsg.h>: the reply nbytes is _Uint32t. */
     struct _io_devctl_reply {
         uint32_t zero;
         int32_t  ret_val;
-        int32_t  nbytes;
-        int32_t  zero2;
+        uint32_t nbytes;
+        uint32_t zero2;
     } o;
 } io_devctl_t;
 
@@ -136,22 +137,37 @@ typedef union {
 /* Attach attributes and function tables                                       */
 /* ------------------------------------------------------------------------- */
 
+/* VERIFIED at T1: the real resmgr_attr_t is
+ * { flags, nparts_max, msg_max_size, other_func, reserved[4] }.
+ * There is no msg_condition member (the driver used one; it did not compile). */
 typedef struct _resmgr_attr {
     unsigned flags;
     unsigned nparts_max;
-    unsigned msg_max_size;
-    int    (*msg_condition)(resmgr_context_t *, int, unsigned long,
-                            unsigned long);
-    unsigned num_elems;
-    void    *msgs;
-    unsigned reserved[2];
+    size_t   msg_max_size;
+    /* VERIFIED at T1: the real member is other_func, called for unhandled I/O
+     * messages. `msg_condition` does not exist -- the driver used it and did
+     * not compile on the real headers. */
+    int    (*other_func)(resmgr_context_t *, void *msg);
+    unsigned reserved[4];
 } resmgr_attr_t;
+
+/* VERIFIED against the real SDP: rename's 4th parameter is
+ * io_rename_extra_t*, not void*. The real header defines it as a union.
+ * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_attach.html */
+typedef union _io_rename_extra {
+    struct {
+        int     type;
+        int     flags;
+    } i;
+    char        reserved[64];
+} io_rename_extra_t;
 
 typedef struct _resmgr_connect_funcs {
     unsigned nfuncs;
     int (*open)(resmgr_context_t *, io_open_t *, RESMGR_OCB_T *, void *);
-    int (*unlink)(resmgr_context_t *, io_unlink_t *, RESMGR_OCB_T *);
-    int (*rename)(resmgr_context_t *, io_rename_t *, RESMGR_OCB_T *);
+    int (*unlink)(resmgr_context_t *, io_unlink_t *, RESMGR_HANDLE_T *, void *);
+    int (*rename)(resmgr_context_t *, io_rename_t *, RESMGR_HANDLE_T *,
+                  io_rename_extra_t *);
     int (*mknod)(resmgr_context_t *, io_open_t *, RESMGR_OCB_T *);
     int (*readlink)(resmgr_context_t *, io_read_t *, RESMGR_OCB_T *);
     int (*link)(resmgr_context_t *, io_unlink_t *, RESMGR_OCB_T *);

@@ -24,101 +24,70 @@
 #include <sys/types.h>
 #include <sys/iov.h>
 
-/* Direction encodings, matching the QNX 8.0 headers.
+
+/* ------------------------------------------------------------------------- */
+/* Direction + command encoding — VERIFIED against the real SDP <devctl.h>    */
+/* ------------------------------------------------------------------------- */
+/* Learned at T1 by diffing against /opt/qnx800/target/qnx/usr/include/devctl.h.
+ * The previous shim invented an 8/8/14/2 IOC bit layout; QNX actually packs:
+ *
+ *   bit 31,30        direction (_POSIX_DEVDIR_TO / _FROM)
+ *   bits 29..16      sizeof(data)
+ *   bits 15..8       class
+ *   bits 7..0        command
+ *
+ * and decodes with get_device_command() (& 0xFFFF), get_device_size()
+ * ((cmd & ~DEVDIR_TOFROM) >> 16) and get_device_direction() (& DEVDIR_TOFROM).
+ *
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/get_device_direction.html
- *   DEVDIR_NONE  0  no data either way
- *   DEVDIR_TO    1  client -> server only
- *   DEVDIR_FROM  2  server -> client only
- *   DEVDIR_TOFROM 3 both
+ *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/get_device_command.html
  */
-#define DEVDIR_NONE 0u
-#define DEVDIR_TO 1u
-#define DEVDIR_FROM 2u
-#define DEVDIR_TOFROM 3u
+#define DEVDIR_NONE 0x00000000u
+#define DEVDIR_TO 0x80000000u
+#define DEVDIR_FROM 0x40000000u
+#define DEVDIR_TOFROM (DEVDIR_TO | DEVDIR_FROM)
+#define DEVDIR_CMD_MASK 0x0000FFFFu
 
-/* The low 8 bits hold the direction, the next 8 the "size" log2 bucket, and the
- * generator number sits above. The exact bit layout is QNX internal; these
- * shims replicate the *observable* contract: _IOC(dir, type, nr, size) packs
- * direction and size so that get_device_direction()/_DCMD_SIZE() decode them.
- * That is the property the host static assertions in sg_devctl.h check.
- */
-#define SG_STUB_IOC_NRBITS 8
-#define SG_STUB_IOC_TYPEBITS 8
-#define SG_STUB_IOC_SIZEBITS 14
-#define SG_STUB_IOC_DIRBITS 2
-
-#define SG_STUB_IOC_NRSHIFT 0
-#define SG_STUB_IOC_TYPESHIFT (SG_STUB_IOC_NRSHIFT + SG_STUB_IOC_NRBITS)
-#define SG_STUB_IOC_SIZESHIFT (SG_STUB_IOC_TYPESHIFT + SG_STUB_IOC_TYPEBITS)
-#define SG_STUB_IOC_DIRSHIFT (SG_STUB_IOC_SIZESHIFT + SG_STUB_IOC_SIZEBITS)
-
-#define SG_STUB_IOC_NONE DEVDIR_NONE
-#define SG_STUB_IOC_WRITE DEVDIR_TO
-#define SG_STUB_IOC_READ DEVDIR_FROM
-
-#define SG_STUB_IOC(dir, type, nr, size)                                   \
-    (((uint32_t)(dir) << SG_STUB_IOC_DIRSHIFT) |                           \
-     ((uint32_t)(type) << SG_STUB_IOC_TYPESHIFT) |                         \
-     ((uint32_t)(nr) << SG_STUB_IOC_NRSHIFT) |                             \
-     ((uint32_t)(size) << SG_STUB_IOC_SIZESHIFT))
-
-/* __DIOT: data flows TO the server (a write-like dcmd). */
-#define __DIOT(type, nr, data) \
-    SG_STUB_IOC(SG_STUB_IOC_WRITE, (type), (nr), sizeof(data))
-/* __DIOF: data comes FROM the server (a read-like dcmd). */
-#define __DIOF(type, nr, data) \
-    SG_STUB_IOC(SG_STUB_IOC_READ, (type), (nr), sizeof(data))
-/* __DIOTF: both directions. */
-#define __DIOTF(type, nr, data) \
-    SG_STUB_IOC(DEVDIR_TOFROM, (type), (nr), sizeof(data))
-/* __DION: no payload. */
-#define __DION(type, nr) SG_STUB_IOC(SG_STUB_IOC_NONE, (type), (nr), 0)
-
-/* The documented generator numbers (<sys/dcmd_*.h>): _DCMD_MISC is the bucket
- * for driver-private commands, which is where both sgctl and the resmgr expect
- * the can_gate commands to live.
- * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/devctl.html */
+/* The documented generator buckets. _DCMD_MISC really is 0x05. */
 #ifndef _DCMD_MISC
-#  define _DCMD_MISC 15
+#  define _DCMD_MISC 0x05
 #endif
 #ifndef _DCMD_FSYS
-#  define _DCMD_FSYS 0
+#  define _DCMD_FSYS 0x00
 #endif
 
-#define SG_STUB_IOC_DIRMASK ((1u << SG_STUB_IOC_DIRBITS) - 1u)
-#define SG_STUB_IOC_TYPEMASK ((1u << SG_STUB_IOC_TYPEBITS) - 1u)
+/* The real encoders, transcribed from the header. */
+#define __DIOT(class, cmd, data)                                            \
+    (int)(((unsigned)(sizeof(data)) << 16) + ((unsigned)(class) << 8) +     \
+          (unsigned)(cmd) + (unsigned)DEVDIR_TO)
+#define __DIOF(class, cmd, data)                                            \
+    (int)(((unsigned)(sizeof(data)) << 16) + ((unsigned)(class) << 8) +     \
+          (unsigned)(cmd) + (unsigned)DEVDIR_FROM)
+#define __DIOTF(class, cmd, data)                                           \
+    (int)(((unsigned)(sizeof(data)) << 16) + ((unsigned)(class) << 8) +     \
+          (unsigned)(cmd) + (unsigned)DEVDIR_TOFROM)
+#define __DION(class, cmd)                                                  \
+    (int)(((unsigned)(class) << 8) + (unsigned)(cmd))
 
-/* Real function declarations, per the QNX 8.0 C Library Reference. */
+/* Function declarations, per the real header (these are macros there; the
+ * declarations keep the shim usable from code that takes their address). */
 uint32_t get_device_command(uint32_t dcmd);
 uint32_t get_device_direction(uint32_t dcmd);
 uint32_t get_device_type(uint32_t dcmd);
-uint32_t get_device_combine(uint32_t dcmd, int dir);
 size_t get_device_size(uint32_t dcmd);
+uint32_t get_device_combine(uint32_t dcmd, int dir);
 
-/* SHIM-ONLY compile-time decoders.
- *
- * _Static_assert needs an integral constant expression, and a call to a real
- * function is not one even when its body is trivially foldable. These macros
- * expose the same bit arithmetic so sg_devctl.h can assert the encoding at
- * compile time in BOTH build modes. On the target, QNX's own devctl.h provides
- * the equivalent _DCMD_DIR* macros; the static-check build gets these. Nothing
- * at run time calls a macro, so the real functions above remain the single
- * implementation. */
-#define SG_STUB_DEV_DIR(d) \
-    (((uint32_t)(d) >> SG_STUB_IOC_DIRSHIFT) & SG_STUB_IOC_DIRMASK)
-#define SG_STUB_DEV_CMD(d) \
-    (((uint32_t)(d) >> SG_STUB_IOC_NRSHIFT) & ((1u << SG_STUB_IOC_NRBITS) - 1u))
-#define SG_STUB_DEV_TYPE(d) \
-    (((uint32_t)(d) >> SG_STUB_IOC_TYPESHIFT) & SG_STUB_IOC_TYPEMASK)
+/* Compile-time decoders, mirroring the real macros exactly so a
+ * _Static_assert here means the same thing on the target. */
+#define SG_STUB_DEV_DIR(d) ((uint32_t)(d) & DEVDIR_TOFROM)
+#define SG_STUB_DEV_CMD(d) ((uint32_t)(d) & DEVDIR_CMD_MASK)
 
 /* int devctl(int fd, int dcmd, void *data, size_t nbytes, int *info);
- * Doc: see the devctl() link above. Returns 0, or -1 with errno set; a server
- * may also return an errno value directly in *info. */
+ * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/devctl.html */
 int devctl(int fd, int dcmd, void *data, size_t nbytes, int *info);
 
-/* SETIOV is a macro, not a function; it lives in sys/neutrino.h with the other
- * message primitives, matching the QNX header split. Including it here keeps
- * a file that only wants the devctl surface able to reply with an iovec.
+/* SETIOV is a macro in <unistd.h>/<sys/neutrino.h>; the shim provides it in
+ * sys/neutrino.h and this include keeps a devctl-only consumer working.
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/s/setiov.html */
 #include "sys/neutrino.h"
 
