@@ -1,10 +1,26 @@
 # secpol — QNX 8.0 confinement policy for `/dev/can-gate`
 
 `secpol/gate.pol` is the QNX **security policy** source for the three actors of
-this project. It is written in the documented QNX 8.0 policy language, and it has
-**never been through `secpolcompile`**, because no SDP is installed on the machine
-that authored it. Target test **T4** (`docs/INTEGRATION_PLAN.md` §5) is the run
-that turns this file from a reviewed declaration into an enforced one.
+this project, written in the documented QNX 8.0 policy language.
+
+**Grammar: compiled.** The real `secpolcompile` from SDP 8.0 accepts the file —
+
+```text
+$ secpolcompile -o /tmp/gate.bin secpol/gate.pol   # inside the local qnx-sdp:8.0 image
+exit 0, 1072-byte binary policy container
+```
+
+— and rejects the previous revision's invented grammar (`policy { }`, `procmgr {
+}`, `deny x -> "/path"`), which is the negative control that makes the first
+result mean something. It runs in `eval.sh` as `secpol:compiles`, and skips with a
+printed reason when the image is absent. See §1.0.
+
+**Enforcement: not verified, and only the target can verify it.** A successful
+compile says the file is syntactically a QNX 8.0 security policy. It says nothing
+about whether procnto enforces it, whether the binding's checks are in the right
+paths, or whether the types are live at run time. Target test **T4**
+(`docs/INTEGRATION_PLAN.md` §5) is the run that turns this file from a compiled
+policy into an enforced one; §3 lists exactly what it has to prove.
 
 | secpol type | who runs as it | permissions it holds |
 |---|---|---|
@@ -56,6 +72,57 @@ like omissions to a reader who expects a firewall:
 
 Neither of those is a reduction in what the demo shows. It is what the layer
 actually does, said accurately.
+
+---
+
+## 1.0 Checking the grammar on the host (no target needed)
+
+The policy language cannot be validated by reading it. `secpolcompile` is the only
+authority, so the gate runs the real one:
+
+```sh
+tests/host/secpol_compile.sh          # verbose: shows both compiles
+tests/host/secpol_compile.sh -q       # one line, for eval.sh
+```
+
+It compiles `secpol/gate.pol` **and** a negative control, and it fails unless both
+come out right:
+
+| Half | Requirement | Why it is not optional |
+|---|---|---|
+| positive | exit 0 and a non-empty binary container | the file is a policy |
+| negative | the control exits non-zero, on the `->` token specifically | a compiler that never fails would make the positive meaningless |
+
+The control is the *previous revision's* grammar, generated inside the script
+rather than committed, so the check also pins the claim that the rewrite was
+necessary instead of asserting it in prose. Two measured facts about this
+compiler, which the test asserts because both were wrong when guessed:
+
+- comments are `#` only — `/* */` is a syntax error, so the control must be
+  commented the same way as the real file, or it fails on line 1 for the wrong
+  reason;
+- an **empty** policy file is rejected (`warning: empty policy`, exit 1), not
+  accepted as "a policy with no rules".
+
+The SDP comes from the local docker image `qnx-sdp:8.0` (`linux/amd64`, SDP
+installed at `/opt/qnx800`, no SDP on the macOS host itself). **That image is local
+and stays local**: the script never pulls, never pushes, never logs in, and runs
+the container with `--network none` because a compiler needs no network. If the
+CLI is not on `PATH` it looks in Docker Desktop's app bundle
+(`/Applications/Docker.app/Contents/Resources/bin/docker`).
+
+Exit codes: `0` both halves right, `1` either half wrong, `3` skipped with the
+reason on stdout — no docker, no daemon, or no image. `eval.sh` turns a `3` into a
+printed `SKIP` and does **not** count it as a pass, so a machine without the SDP
+can never be confused with a verified policy.
+
+Override knobs, for a machine with an unusual install:
+
+```sh
+SECPOL_IMAGE=qnx-sdp:8.0      # image to compile in
+SECPOL_PLATFORM=linux/amd64   # the SDP host tools are x86_64
+SECPOL_DOCKER=/path/to/docker # explicit CLI
+```
 
 ---
 
@@ -153,10 +220,18 @@ A demo without secpol therefore runs as root, and `README.md` says so.
 
 ## 3. What is verified only on the target (T4)
 
-Everything in this section needs an SDP. Nothing here has been run.
+Everything in this section needs a **booted target**. The grammar is no longer on
+this list: `secpolcompile` accepts the file, checked on the host by
+`tests/host/secpol_compile.sh` (§1.0). What compiling does not and cannot show is
+anything about run-time enforcement, which is the rest of this list.
 
-1. **The file compiles.** `secpolcompile` accepts `gate.pol` (or the merged
-   policy) with exit status 0 and no diagnostics.
+Nothing here has been run.
+
+1. **The merged policy compiles and boots.** §1.0 compiles `gate.pol` on its own;
+   the policy that actually ships is the learned one with these statements merged
+   into it (§1.1), and *that* file is the one that has to compile and boot. A
+   merge that drops the login shell's `settypeid` produces an image that does not
+   come up.
 2. **The types are live.** `pidin` reports `can-gate` running as `sg_gate_t`, and
    the launch lines' `-T` actually took effect.
 3. **The denies are real.** As `sg_infotain_t`:
@@ -183,9 +258,11 @@ enforcement being shown.
 
 ## 4. What this README is not
 
-- **Not a claim that confinement works.** §3 lists the five things a host cannot
-  check. Until T4, the file supports exactly one claim: *written in the documented
-  grammar, with each construct cited to the QNX 8.0 page it comes from.*
+- **Not a claim that confinement works.** §3 lists what only a booted target can
+  check. On the host, the file supports two claims: *written in the documented
+  grammar, with each construct cited to the QNX 8.0 page it comes from*, and *the
+  real SDP 8.0 compiler accepts it while rejecting the invented grammar it
+  replaced* (§1.0). Neither is a claim about enforcement.
 - **Not a full bootable policy.** The four types, the class, the three
   `allow_attach` statements and the permission grants are here; sshd, networking,
   the login shell and HAM come from the learning run (§1.1).
@@ -200,6 +277,8 @@ enforcement being shown.
 ```sh
 tests/host/lint_secpol_class.sh           # class can_gate == names looked up in C
 tests/host/lint_secpol_class.test.sh      # and the lint can actually fail
+tests/host/secpol_compile.sh              # the real SDP compiler, plus its control
+tests/host/secpol_compile.test.sh         # and the compile gate can actually fail
 ```
 
 `lint_secpol_class.sh` exits 0 on a match, 1 on a mismatch in either direction,

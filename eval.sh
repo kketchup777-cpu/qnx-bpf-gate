@@ -333,6 +333,49 @@ check_that "secpol:documented-constructs" \
 check_that "secpol:readme-names-what-target-verifies" \
   "grep -q 'verified only on the target' secpol/README.md && \
    grep -q 'secpolcompile' secpol/README.md"
+
+# ---------------------------------------------------------------------------
+section "7c. secpol compiles with the real SDP 8.0 compiler (optional)"
+# ---------------------------------------------------------------------------
+# The policy language cannot be validated by reading it, so this runs the actual
+# secpolcompile from the local SDP image — and requires that its negative control
+# (the previous revision's invented grammar) is rejected, because a compiler that
+# never fails would make the positive result meaningless.
+#
+# SKIP when docker, the daemon or the image is absent: the image is local only,
+# never pulled. A skip is printed, never counted as a pass, so a machine without
+# the SDP cannot be confused with a verified policy.
+#
+# The grammar check is the whole claim here. Enforcement is still target test T4.
+secpol_compile_status() {
+  if tests/host/secpol_compile.sh -q >"$LOGDIR/secpol_compiles.log" 2>&1; then
+    printf 'PASS\n'
+  else
+    local rc=$?
+    if [ "$rc" = 3 ]; then
+      printf 'SKIP %s\n' "$(sed -n 's/^SKIPPED secpol:compiles - //p' "$LOGDIR/secpol_compiles.log" | head -1)"
+    else
+      printf 'FAIL %s\n' "$rc"
+    fi
+  fi
+}
+SECPOL_RESULT=$(secpol_compile_status)
+case "$SECPOL_RESULT" in
+  PASS)
+    printf 'PASS  %s\n' "secpol:compiles"
+    PASS=$((PASS + 1))
+    ;;
+  SKIP\ *)
+    skip "secpol:compiles" "${SECPOL_RESULT#SKIP }"
+    ;;
+  *)
+    printf 'FAIL  %s   (log: %s)\n' "secpol:compiles" "$LOGDIR/secpol_compiles.log"
+    tail -n 20 "$LOGDIR/secpol_compiles.log" | sed 's/^/        /'
+    FAIL=$((FAIL + 1))
+    FAILED_NAMES+=("secpol:compiles")
+    ;;
+esac
+check_that "secpol:compile-gate-self-test" "tests/host/secpol_compile.test.sh"
 check_that "claims:license-present" "test -f LICENSE"
 check_that "claims:compliance-doc" "test -f docs/COMPLIANCE.md"
 check_that "claims:readme-has-qnx-evidence" \

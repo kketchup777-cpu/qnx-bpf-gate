@@ -260,9 +260,12 @@ allow sg_admin_t    sg_gate_t:can_gate { observe load latch clear };
 ```
 
 Every construct used (`type`, `class`, `allow … :class { … }`, `allow_attach`, `:channel connect`) is in the QNX
-8.0 policy-language page [D]. The rest of a bootable policy (sshd, networking, the login shell's `settypeid` for
-these types, HAM's `settypeid:sg_gate_t`) comes from a learning run with `mkqnximage --secpol=open` and review of
-`/dev/secpolgenerate/policy` [D], never from guessing [T4].
+8.0 policy-language page [D]. **The grammar is compiled**: SDP 8.0's own `secpolcompile` accepts `secpol/gate.pol`
+(exit 0, 1072-byte binary policy container) and rejects the invented grammar this section replaced —
+`tests/host/secpol_compile.sh`, run by `eval.sh` as `secpol:compiles`, with the rejection as its negative control.
+That is a syntax result and nothing more: **enforcement is unverified** until T4. The rest of a bootable policy
+(sshd, networking, the login shell's `settypeid` for these types, HAM's `settypeid:sg_gate_t`) comes from a learning
+run with `mkqnximage --secpol=open` and review of `/dev/secpolgenerate/policy` [D], never from guessing [T4].
 
 ### 6.2 Launch lines [C] [T2]
 

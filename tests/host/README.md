@@ -8,6 +8,8 @@ Host-only checks added on `opus/integration`. They read text; none of them build
 | `audit_4_6_i.test.sh` | The audit catches 6 planted claims and passes 5 clean lines, so it can fail. | not yet (C12) |
 | `lint_secpol_class.sh` | `class can_gate { … }` in `secpol/gate.pol` equals the permission names `sg_gate_qnx.c` looks up with `secpol_get_permission()`. Prints `SKIP` (exit 0) while the C side has no lookup yet, so "no verdict" cannot read as "verified". | yes (`secpol:class-matches-binding`) |
 | `lint_secpol_class.test.sh` | The lint fails in both directions, ignores comments and unrelated string literals, and does not invent a verdict when one side is missing (12 cases). | yes (`secpol:lint-self-test`) |
+| `secpol_compile.sh` | Runs the real SDP 8.0 `secpolcompile` over `secpol/gate.pol` inside the local `qnx-sdp:8.0` image, and requires that its negative control (the previous revision's invented grammar) is rejected on the `->` token. Never pulls or pushes the image; `0` both halves right, `1` either wrong, `3` skipped with a reason. | yes (`secpol:compiles`; needs docker + the image, SKIP otherwise) |
+| `secpol_compile.test.sh` | The compile gate can fail: a policy the compiler rejects fails the gate, prose fails it, an empty policy fails it (measured, not assumed), and a missing docker or image is a labelled skip rather than a pass (7 cases). | yes (`secpol:compile-gate-self-test`) |
 
 Run:
 
@@ -16,10 +18,15 @@ tests/host/audit_4_6_i.test.sh
 tests/host/audit_4_6_i.sh $(git ls-files '*.md' '*.txt' '*.json' '*.toml' '*.yml' '*.pol' '*.spec')
 tests/host/lint_secpol_class.test.sh
 tests/host/lint_secpol_class.sh
+tests/host/secpol_compile.sh        # needs docker + qnx-sdp:8.0, else SKIP
+tests/host/secpol_compile.test.sh
 ```
 
-Nothing in this folder compiles or runs the gateway or the CLI; each script reads
-text. A check that needs the built binary lives in `eval.sh`.
+Most scripts here only read text. `secpol_compile.sh` is the exception and the
+reason it lives here anyway: it runs a compiler, but not ours — it drives QNX
+SDP 8.0's `secpolcompile` inside a local container, so it needs no build of this
+project and no target. A check that needs this project's binaries lives in
+`eval.sh`.
 
 ## What was not ported here, and why
 

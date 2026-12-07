@@ -22,8 +22,11 @@ leaves the gate **closed**, never open.
 **Current status, stated up front:** the full gateway logic, the Rust host
 toolchain, and the 37-case adversarial suite run and pass **natively on macOS
 today**. The QNX-specific paths (`resmgr_attach`, `devctl`, `SCHED_FIFO`, `ham`,
-`secpol`) are written, syntax-checked, and **not yet executed on a QNX 8.0
-target** — no SDP is installed and Docker is stopped on this host. See
+`secpol`) are written and syntax-checked, and are **not yet executed on a QNX 8.0
+target**. One of them has now been through real QNX tooling without a target:
+`secpol/gate.pol` compiles with SDP 8.0's own `secpolcompile`, run in the local
+SDP container (`eval.sh` → `secpol:compiles`). That is a grammar result only —
+whether procnto enforces the policy still needs the target. See
 [Evidence of QNX Use](#evidence-of-qnx-use) for exactly what is pending and
 the commands that will close it.
 
@@ -135,7 +138,8 @@ and its actual verification status.
 | Hot-swap policy load via `devctl` | same · `gate_io_devctl`, `SG_DCMD_CANGATE_POLICY_LOAD` | **pending target verification** |
 | `SCHED_FIFO` dispatch priority | same · `SchedSet(0, SG_SCHED_PRIO, SCHED_FIFO, NULL)` | **pending target verification** |
 | `ham` restart supervision | same · `sg_qnx_ham_attach` | **pending target verification** |
-| `secpol` confinement | `secpol/gate.pol` (documented grammar, cited) | **pending target verification** (T4); only the class/binding join is host-checked |
+| `secpol` grammar | `secpol/gate.pol` | **verified on host**: SDP 8.0 `secpolcompile` accepts it, and rejects the previous invented grammar (`eval.sh` → `secpol:compiles`, `tests/host/secpol_compile.sh`) |
+| `secpol` confinement (enforcement) | `secpol/gate.pol` + the binding's checks | **pending target verification** (T4) |
 | Torque Envelope Gate dashboard (one self-contained HTML file) | `rust_cli/src/html.rs` · `view --html` | **verified on host** (golden structure test + §4.6(i) audit over the generated page) |
 | eBPF interpreter, verifier, loader | `c_gateway/src/sg_vm.c` | **verified on host** (unit + sabotage suites) |
 | Ed25519 / SHA-256 policy provenance | `c_gateway/src/sg_ed25519.c`, `sg_sign.c` | **verified on host** (RFC 8032 + FIPS vectors) |

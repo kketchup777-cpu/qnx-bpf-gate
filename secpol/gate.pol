@@ -1,14 +1,19 @@
 # gate.pol — QNX 8.0 security policy (secpol) for the /dev/can-gate resource manager
 # SPDX-License-Identifier: Apache-2.0
 #
-# STATUS: written against the documented QNX 8.0 policy language and never fed to
-# secpolcompile, because no SDP is installed on the machine that authored it. The
-# grammar is cited line by line below; the compile and the enforcement run are
-# target test T4 (docs/INTEGRATION_PLAN.md §5). Nothing here is a host artifact
-# and nothing here is compiled by ./eval.sh.
+# STATUS: the grammar is compiled. The real secpolcompile from QNX SDP 8.0 accepts
+# this file (exit 0, 1072-byte binary policy container) inside the local qnx-sdp:8.0
+# image, and rejects the invented grammar of the previous revision, which is the
+# negative control in tests/host/secpol_compile.sh. ./eval.sh runs that as
+# `secpol:compiles` and skips it, with a printed reason, on a machine without the
+# image. Constructs are cited line by line below.
 #
-# What the host *can* check, and does, is the one join between this file and the
-# C binding: the permission names in `class can_gate` below must equal the names
+# ENFORCEMENT IS NOT VERIFIED: a compile says this is syntactically a QNX 8.0
+# policy. Whether procnto enforces it, and whether the binding checks in the right
+# paths, needs a booted target — target test T4 (docs/INTEGRATION_PLAN.md §5).
+#
+# The one join between this file and the C binding is checkable on the host and is
+# checked: the permission names in `class can_gate` below must equal the names
 # sg_gate_qnx.c looks up. tests/host/lint_secpol_class.sh enforces that.
 #
 # Grammar sources (QNX SDP 8.0, read 2026-12-08):
@@ -186,9 +191,10 @@ allow sg_gate_t self:ability { pathspace };
 # ---------------------------------------------------------------------------
 # Limits of this file — read before quoting it
 # ---------------------------------------------------------------------------
-# 1. Not compiled. secpolcompile has never seen it; T4 compiles it with
-#    --secpol=secure and runs the enforcement checks. Until then the only claim this
-#    file supports is "written in the documented grammar, with the citations above".
+# 1. Compiled, not enforced. secpolcompile accepts this file on its own (see the
+#    STATUS note at the top), but the policy that ships is the *merged* one from
+#    the learning run, and that file is the one that has to compile and boot. No
+#    enforcement claim is made until T4 runs.
 # 2. File access is not governed here. That the gate may read its pinned key and its
 #    boot policy (/etc/sealed-sdv/**) is a filesystem-permission question plus, if
 #    wanted, a `mount_point` rule; secpol abilities do not decide it.
