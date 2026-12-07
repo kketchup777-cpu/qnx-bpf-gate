@@ -25,9 +25,13 @@
  * only (there is no QNX SDP on this machine — see qnx_build.sh, which prints
  * SKIPPED and exits 0 when Docker is absent, and secpol/README.md):
  *
- *  D1. One dispatch context, SCHED_FIFO at SG_SCHED_PRIO (63). The safety loop
- *      must never be pre-empted by ordinary infotainment work. SchedSet() is
- *      called before thread_pool_create(), so every worker inherits the class.
+ *  D1. One dispatch context, one thread, SCHED_FIFO at SG_SCHED_PRIO (63).
+ *      The safety loop must never be pre-empted by ordinary infotainment work,
+ *      so SchedSet() puts the single dispatch thread in the realtime class
+ *      before it starts blocking. A thread pool was removed deliberately
+ *      (integration plan C2): with one handler thread there is no second
+ *      reader that could observe a half-swapped policy, which is what makes the
+ *      verify-then-swap in sg_gate.c sufficient without a lock.
  *  D2. OCB state is extended (RESMGR_OCB_T == struct sg_ocb) so devctl can put
  *      one connection into single-shot "policy bytes" mode. That keeps the
  *      io_write() frame path allocation-free and lock-free.
@@ -66,7 +70,8 @@ struct sg_ocb;
 #  include <sys/resmgr.h>
 #  include <sys/iofunc.h>
 #  include <devctl.h>
-#  include <ham.h>
+#  include <ha/ham.h>
+#  include <secpol/secpol.h>
 
 #  define SG_QNX_SHIM 0
 
@@ -81,7 +86,8 @@ struct sg_ocb;
 #  include "../qnx_stub/sys/resmgr.h"
 #  include "../qnx_stub/sys/iofunc.h"
 #  include "../qnx_stub/devctl.h"
-#  include "../qnx_stub/ham.h"
+#  include "../qnx_stub/ha/ham.h"
+#  include "../qnx_stub/secpol/secpol.h"
 
 #  define SG_QNX_SHIM 1
 
@@ -106,6 +112,7 @@ struct sg_ocb;
 #  include <unistd.h>
 
 #  include "sg_sys.h"
+#  include "sg_devctl.h"
 
 /* ------------------------------------------------------------------------- */
 /* Prototypes                                                                 */
@@ -113,7 +120,7 @@ struct sg_ocb;
 /* satisfy -Wmissing-prototypes in the SG_QNX_STATIC_CHECK mode.              */
 /* ------------------------------------------------------------------------- */
 int sg_qnx_run(const sg_runtime_t *rt);
-int sg_qnx_ham_attach(void);
+static void sg_qnx_ham_armed_externally(void);
 
 /* ------------------------------------------------------------------------- */
 /* Tuning constants                                                           */
@@ -132,14 +139,8 @@ int sg_qnx_ham_attach(void);
  * a large devctl(POLICY_LOAD) or a multi-frame write(). */
 #  define SG_QNX_NPARTS_MAX 8u
 
-/* Dispatch/thread pool. One worker is enough for a single CAN ingress stream
- * and makes the single-policy-program invariant obvious; the pool API is used
- * (rather than a bare dispatch_block()) so HAM restarts and CPU hot-plug
- * cannot strand the channel. */
-#  define SG_QNX_POOL_MIN 1u
-#  define SG_QNX_POOL_MAX 2u
-
-/* HAM entity name; also the string that shows up in `pidin`/HAM output. */
+/* HAM entity name; also the string that shows up in `pidin`/HAM output. It is
+ * referenced by sg-ham-arm, which does the attaching out of process. */
 #  define SG_QNX_HAM_ENTITY "sealed-sdv-gate"
 
 /* Largest inbound policy payload: one sealed- or raw-image blob, capped by the
@@ -172,7 +173,7 @@ static const char *sg_device_path = SG_DEVICE_PATH;
 static FILE       *sg_telemetry;     /* rt->log_path, or stderr           */
 
 static dispatch_t             *sg_dpp;
-static thread_pool_t          *sg_pool;
+static dispatch_context_t     *sg_ctp;   /* single-threaded loop (C2) */
 static resmgr_connect_funcs_t  sg_connect_funcs;
 static resmgr_io_funcs_t       sg_io_funcs;
 static iofunc_attr_t           sg_attr;
@@ -269,61 +270,44 @@ static void sg_qnx_telemetry_close(void)
 /* HAM registration                                                           */
 /* ------------------------------------------------------------------------- */
 
-/* ham_attach() registers this process as a high-availability entity: if the
- * safety loop stops heartbeating, HAM takes the configured action. The action
- * is a restart, never a reboot — restarting the gateway is a recovery action,
- * rebooting the vehicle is an operator decision.
+/* HAM is armed OUT OF PROCESS by the `sg-ham-arm` tool (integration plan C5).
  *
- * QNX 8.0 signature (verify against <sys/ham.h> on the target, see
- * secpol/README.md step 7):
- *   pid_t ham_attach(const char *name, pid_t pid, const char *line,
- *                    unsigned flags, unsigned condition, unsigned action);
+ * Why the split: the QNX 8.0 HAM API attaches an entity to a *pid* and adds a
+ * restart action that carries a command line.
+ *
+ *   ham_entity_t *ham_attach(const char *ename, int reserved, pid_t pid,
+ *                            const char *line, unsigned flags);
+ *   ham_condition_t *ham_condition(ham_entity_t *ehdl, int type,
+ *                                  const char *cname, unsigned flags);
+ *   ham_action_t *ham_action_restart(ham_condition_t *chdl, const char *aname,
+ *                                    const char *path, unsigned flags);
+ *
+ * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.ham/topic/hamapi/ham_attach.html
+ *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.ham/topic/hamapi/ham_condition.html
+ *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.ham/topic/hamapi/ham_action_restart.html
+ *
+ * Self-attachment from inside the gate would mean the process registers its own
+ * restart command line, which is a policy decision (which binary, which -T
+ * type, which priority) that belongs to the launch configuration, not to the
+ * binary. Arming from a separate tool also keeps the security policy simple:
+ * only sg-ham-arm needs the HAM entity, so the gate itself never has to be
+ * granted that ability.
+ *
+ * The gate therefore does NOT call any ham_* function any more. The previous
+ * code used a six-argument ham_attach(), a ham_action() function and the
+ * HAM_COND_x / HAM_ACTION_x flag constants, none of which exist in QNX 8.0
+ * (defect D5).
  */
-int sg_qnx_ham_attach(void)
+
+/* No-op kept so sg_qnx_run()'s sequence reads the same as the plan's
+ * architecture, and so a future in-process need has an obvious place to live.
+ * It deliberately does nothing rather than an invented HAM call. */
+static void sg_qnx_ham_armed_externally(void)
 {
-    pid_t rc;
-
-    rc = ham_attach(
-        SG_QNX_HAM_ENTITY,          /* name: entity key used by ham_action()  */
-        getpid(),                   /* pid: process HAM watches and re-spawns */
-        SG_QNX_HAM_ENTITY " " SG_DEVICE_PATH, /* line: shown by `pidin`/HAM  */
-        0u,                         /* flags: none                            */
-        HAM_COND_THREAD_HEARTBEAT,  /* condition: our ham_heartbeat() stops   */
-        HAM_ACTION_RESTART);        /* action: respawn us, never reboot      */
-
-    if (rc == -1)
-    {
-        return -1;
-    }
-
-    /* A named action on the same entity documents the recovery contract in the
-     * HAM ledger. SDP 8.0 also ships typed spellings (ham_action_restart /
-     * ham_action_notify_pulse); the generic form is used so the target check
-     * has exactly one line to confirm. */
-    if (ham_action(SG_QNX_HAM_ENTITY,   /* entity name from ham_attach()      */
-                   "gate-failsafe",     /* action name in the HAM ledger      */
-                   "latched " SG_QNX_HAM_ENTITY, /* info line for `pidin`     */
-                   NULL,                /* no payload for a restart action    */
-                   1) == -1)            /* do_on_failure = 1                  */
-    {
-        return -1;
-    }
-
-    return 0;
-}
-
-/* Heartbeat: the ingest path *is* the heartbeat (D1). Every served frame or
- * devctl proves the loop is alive, so no extra timer thread is needed and a
- * starved safety loop is exactly what HAM notices. */
-static void sg_qnx_heartbeat(void)
-{
-    if (ham_heartbeat(SG_QNX_HAM_ENTITY) == -1)
-    {
-        /* Never fatal: HAM not running is not a reason to stop protecting the
-         * bus. Report and continue. */
-        (void)fprintf(stderr, "can-gate: ham_heartbeat failed: %s\n",
-                      strerror(errno));
-    }
+    (void)fprintf(stderr,
+                  "can-gate: HAM arming is out of process; run "
+                  "`sg-ham-arm %ld \"<full restart command>\"`\n",
+                  (long)getpid());
 }
 
 /* ------------------------------------------------------------------------- */
@@ -449,8 +433,6 @@ static int sg_qnx_io_write(resmgr_context_t *ctp, io_write_t *msg,
         sg_qnx_fail(g, "io_write: no OCB (library misconfigured)", 0);
         return EINVAL;
     }
-
-    sg_qnx_heartbeat();
 
     /* ---- path A: devctl armed this connection for one policy blob -------- */
     if (ocb->kind == SG_OCB_KIND_POLICY)
@@ -662,11 +644,15 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         return status;
     }
 
-    sg_qnx_heartbeat();
-
-    switch (msg->i.dcmd)
+    /* The dcmd carries direction/size bits, so the command number is recovered
+     * with get_device_command() and the cases are the encoded constants from
+     * sg_devctl.h (integration plan C3, defect D2). Switching on msg->i.dcmd
+     * directly would silently never match once the direction bits are set.
+     *
+     * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/get_device_command.html */
+    switch (get_device_command((uint32_t)msg->i.dcmd))
     {
-    case SG_DCMD_CANGATE_POLICY_LOAD:
+    case SG_DEV_CMD(SG_QNX_DCMD_POLICY_LOAD):
     {
         int              got;
         int              rc;
@@ -705,7 +691,7 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         return sg_qnx_devctl_reply(ctp, msg, rc, &info, sizeof(info));
     }
 
-    case SG_DCMD_CANGATE_POLICY_INFO:
+    case SG_DEV_CMD(SG_QNX_DCMD_POLICY_INFO):
     {
         sg_policy_info_t info;
 
@@ -713,7 +699,7 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         return sg_qnx_devctl_reply(ctp, msg, 0, &info, sizeof(info));
     }
 
-    case SG_DCMD_CANGATE_PANIC_LATCH:
+    case SG_DEV_CMD(SG_QNX_DCMD_PANIC_LATCH):
     {
         uint64_t         reason = 0ull;
         sg_policy_info_t info;
@@ -744,7 +730,7 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         return sg_qnx_devctl_reply(ctp, msg, 0, &info, sizeof(info));
     }
 
-    case SG_DCMD_CANGATE_LATCH_CLEAR:
+    case SG_DEV_CMD(SG_QNX_DCMD_LATCH_CLEAR):
     {
         uint64_t         token = 0ull;
         sg_policy_info_t info;
@@ -773,7 +759,7 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         return sg_qnx_devctl_reply(ctp, msg, 0, &info, sizeof(info));
     }
 
-    case SG_DCMD_CANGATE_STATS:
+    case SG_DEV_CMD(SG_QNX_DCMD_STATS):
     {
         sg_stats_t stats;
 
@@ -932,11 +918,6 @@ static void sg_qnx_teardown(void);
 
 static void sg_qnx_teardown(void)
 {
-    if (sg_pool != NULL)
-    {
-        (void)thread_pool_destroy(sg_pool);
-        sg_pool = NULL;
-    }
     if (sg_dpp != NULL)
     {
         (void)resmgr_detach(sg_dpp, 0, 0u);
@@ -1035,9 +1016,15 @@ int sg_qnx_run(const sg_runtime_t *rt)
         return -1;
     }
 
-    /* 5. Realtime dispatch. SchedSet() applies to the calling thread, so it must
-     *    happen BEFORE the pool is created for the workers to inherit
-     *    SCHED_FIFO. */
+    /* 5. Realtime dispatch. SchedSet() applies to the calling thread, and with a
+     *    single-threaded loop (integration plan C2) that thread is the one that
+     *    runs every io_write/devctl handler, so it is the only one that needs
+     *    the realtime class. See docs/ARCHITECTURE.md: the one-thread design is
+     *    what removes the policy-swap race, because there is no second handler
+     *    that could observe a half-swapped policy.
+     *
+     *    Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/s/sched_setscheduler.html
+     */
     if (sg_qnx_set_realtime(&param) != 0)
     {
         sg_qnx_fail(sg_gate, "SchedSet(SCHED_FIFO) failed", errno);
@@ -1045,52 +1032,54 @@ int sg_qnx_run(const sg_runtime_t *rt)
         return -1;
     }
 
+    /* 6. Allocate the dispatch context for the single-threaded loop.
+     *    Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/dispatch_context_alloc.html */
+    sg_ctp = dispatch_context_alloc(sg_dpp);
+    if (sg_ctp == NULL)
     {
-        thread_pool_attr_t pool_attr;
+        sg_qnx_fail(sg_gate, "dispatch_context_alloc failed", errno);
+        sg_qnx_teardown();
+        return -1;
+    }
 
-        (void)memset(&pool_attr, 0, sizeof(pool_attr));
-        pool_attr.nthreads_min = (unsigned short)SG_QNX_POOL_MIN;
-        pool_attr.nthreads_max = (unsigned short)SG_QNX_POOL_MAX;
-        pool_attr.low_water = (unsigned short)SG_QNX_POOL_MIN;
-        pool_attr.high_water = (unsigned short)SG_QNX_POOL_MAX;
-        pool_attr.maximum = (unsigned short)SG_QNX_POOL_MAX;
-        pool_attr.handler_adjust = 0u;
+    sg_qnx_ham_armed_externally();
 
-        sg_pool = thread_pool_create(sg_dpp, &pool_attr, 0u /* spin = no */);
-        if (sg_pool == NULL)
+    /* 7. HAM is armed out-of-process by sg-ham-arm (integration plan C5); this
+     *    process only needs to exist and keep serving for the arm tool to
+     *    attach to, which is why nothing below is a HAM call. */
+    (void)fprintf(stderr,
+                  "can-gate: attached %s, SCHED_FIFO prio %d, single-threaded "
+                  "dispatch\n",
+                  sg_device_path, SG_SCHED_PRIO);
+
+    /* 8. The single-threaded dispatch loop, exactly as documented:
+     *      ctp = dispatch_context_alloc(dpp);
+     *      for (;;) { ctp = dispatch_block(ctp); dispatch_handler(ctp); }
+     *
+     *    dispatch_block() RETURNS the context to use (it may switch buffers in
+     *    the resmgr combine path), and dispatch_handler() consumes that same
+     *    context. The previous code passed a dispatch_t* here and never called
+     *    dispatch_handler() at all (integration plan defect D4).
+     *
+     *    Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/dispatch_block.html
+     *         https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/dispatch_handler.html
+     */
+    for (;;)
+    {
+        sg_ctp = dispatch_block(sg_ctp);
+        if (sg_ctp == NULL)
         {
-            sg_qnx_fail(sg_gate, "thread_pool_create failed", errno);
+            sg_qnx_fail(sg_gate, "dispatch_block failed", errno);
+            sg_qnx_teardown();
+            return -1;
+        }
+        if (dispatch_handler(sg_ctp) == -1)
+        {
+            sg_qnx_fail(sg_gate, "dispatch_handler failed", errno);
             sg_qnx_teardown();
             return -1;
         }
     }
-
-    /* 6. HAM registration, last in the sequence. */
-    if (sg_qnx_ham_attach() != 0)
-    {
-        sg_qnx_fail(sg_gate, "ham_attach failed", errno);
-        sg_qnx_teardown();
-        return -1;
-    }
-
-    (void)fprintf(stderr,
-                  "can-gate: attached %s, SCHED_FIFO prio %d, %u..%u workers, "
-                  "HAM entity %s\n",
-                  sg_device_path, SG_SCHED_PRIO,
-                  SG_QNX_POOL_MIN, SG_QNX_POOL_MAX, SG_QNX_HAM_ENTITY);
-
-    /* 7. Block forever. dispatch_block() returns only on error. */
-    if (dispatch_block(sg_dpp) == -1)
-    {
-        sg_qnx_fail(sg_gate, "dispatch_block returned", errno);
-        sg_qnx_teardown();
-        return -1;
-    }
-
-    /* Not reachable in normal operation, but keep the fail-safe guarantee. */
-    sg_qnx_fail(sg_gate, "dispatch loop exited unexpectedly", 0);
-    sg_qnx_teardown();
-    return -1;
 }
 
 #endif /* __QNX__ || SG_QNX_STATIC_CHECK */

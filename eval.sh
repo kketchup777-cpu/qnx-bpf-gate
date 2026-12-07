@@ -127,6 +127,7 @@ for t in test_crypto test_vm test_gate test_frames test_conformance; do
   fi
 done
 
+
 # ---------------------------------------------------------------------------
 section "3. gateway selftest + determinism"
 # ---------------------------------------------------------------------------
@@ -268,6 +269,40 @@ check_that "qnx:credential-helper-handled" \
   "grep -q 'docker-credential-desktop' qnx_build.sh"
 check_that "qnx:docs-target-steps-pending" \
   "grep -qi 'pending target verification' README.md"
+
+# --- Wave A: target readiness (integration plan C1-C5) ---------------------
+# C1: every stub prototype cites the QNX 8.0 doc URL that documents it.
+check_that "qnx:stub-cites-docs" "python3 tests/host/check_stub_docs.py"
+check_that "qnx:static-check" "make -s -f Makefile.qnx check-qnx-static 2>&1"
+
+# C2: one dispatch thread. No thread pool anywhere, and the documented
+# two-call loop is present.
+check_that "qnx:single-thread" \
+  "test \$(grep -c 'thread_pool_' c_gateway/src/sg_gate_qnx.c) -eq 0"
+check_that "qnx:dispatch-handler-called" \
+  "grep -q 'dispatch_handler(sg_ctp)' c_gateway/src/sg_gate_qnx.c"
+check_that "qnx:dispatch-context-alloc" \
+  "grep -q 'dispatch_context_alloc(sg_dpp)' c_gateway/src/sg_gate_qnx.c"
+
+# C3: devctl commands carry direction bits.
+check_that "qnx:devctl-direction-bits" \
+  "grep -q '__DIOTF(_DCMD_MISC, 0x01' c_gateway/include/sg_devctl.h && \
+   grep -q '__DIOF(_DCMD_MISC, 0x02' c_gateway/include/sg_devctl.h"
+check_that "qnx:devctl-static-asserts" \
+  "grep -q 'SG_DEV_DIR(SG_QNX_DCMD_POLICY_LOAD) == DEVDIR_TOFROM' \
+     c_gateway/include/sg_devctl.h"
+
+# C5: HAM is out of process; no invented in-process ham_* call in the gate.
+check_that "qnx:ham-out-of-process" \
+  "test \$(grep -cE '^[^/*]*\\bham_(attach|action|heartbeat)\\s*\\(' \
+     c_gateway/src/sg_gate_qnx.c) -eq 0"
+check_that "qnx:ham-arm-tool-sources" \
+  "test -f c_gateway/src/sg_ham_arm.c"
+check_that "qnx:ham-headers-real-path" \
+  "grep -q 'include <ha/ham.h>' c_gateway/src/sg_gate_qnx.c"
+
+# NOTE: the C4 client tools (sgctl/sgsend) land in the next commit; their
+# checks are added there so each commit's eval passes on its own contents.
 
 # ---------------------------------------------------------------------------
 section "7. claims / compliance verification"

@@ -1,10 +1,15 @@
-/* host-only syntax shim; the real declaration comes from QNX SDP 8.0
+/* c_gateway/qnx_stub/sys/resmgr.h — host-only syntax shim.
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Resource-manager core declarations used by c_gateway/src/sg_gate_qnx.c.
- * Read the header comment in sys/neutrino.h first: names/arities/field names
- * match QNX 8.0, layout does not, and this file is never used on a target.
+ * HOST-ONLY SHIM. The real declarations come from QNX SDP 8.0 <sys/resmgr.h>.
+ * Never included in a QNX build. Read the header comment in sys/neutrino.h
+ * first: names/arities/field names match QNX 8.0, layout does not.
+ *
+ * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_attach.html
+ *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_func_init.html
+ *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_msgread.html
+ *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_msgwrite.html
  */
 #ifndef SG_QNX_STUB_SYS_RESMGR_H
 #define SG_QNX_STUB_SYS_RESMGR_H
@@ -184,19 +189,35 @@ typedef struct _resmgr_io_funcs {
 /* Functions                                                                  */
 /* ------------------------------------------------------------------------- */
 
-int resmgr_attach(void *dpp, resmgr_attr_t *attr, const char *path,
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_attach.html
+ * int resmgr_attach(dispatch_t *dpp, resmgr_attr_t *attr, const char *path,
+ *                   enum _file_type file_type, unsigned flags,
+ *                   const resmgr_connect_funcs_t *connect_funcs,
+ *                   const resmgr_io_funcs_t *io_funcs, RESMGR_HANDLE_T *handle);
+ * Returns a link ID (>0) or -1 with errno set. */
+int resmgr_attach(dispatch_t *dpp, resmgr_attr_t *attr, const char *path,
                   unsigned file_type, unsigned flags,
                   const resmgr_connect_funcs_t *connect_funcs,
                   const resmgr_io_funcs_t *io_funcs, void *handle);
-int resmgr_detach(void *dpp, int id, unsigned flags);
 
-/* Fills both tables with the iofunc_* defaults and stamps nfuncs. */
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_detach.html */
+int resmgr_detach(dispatch_t *dpp, int id, unsigned flags);
+
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_func_init.html
+ * void iofunc_func_init(unsigned nconnect, resmgr_connect_funcs_t *connect,
+ *                       unsigned nio, resmgr_io_funcs_t *io);
+ * Fills both tables with the iofunc_* defaults and stamps nfuncs. */
 void iofunc_func_init(unsigned nconnect, resmgr_connect_funcs_t *connect,
                       unsigned nio, resmgr_io_funcs_t *io);
 
-/* Copy data between the client's message/reply iovecs and the server. */
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_msgread.html
+ * int resmgr_msgread(resmgr_context_t *ctp, void *msg, size_t nbytes,
+ *                    size_t offset);
+ * Reads from the client's message at `offset`. */
 int resmgr_msgread(resmgr_context_t *ctp, void *msg, size_t nbytes,
                    size_t offset);
+
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_msgwrite.html */
 int resmgr_msgwrite(resmgr_context_t *ctp, const void *msg, size_t nbytes,
                     size_t offset);
 

@@ -97,10 +97,10 @@ $(BUILD)/gen_golden: $(TESTS)/gen_golden.c $(HOST_OBJS)
 # Syntax-check the QNX-only source on the host: proves it is well-formed C99 and
 # that every declaration it uses exists, without needing SDP 8.0 present.
 qnx-static:
-	@mkdir -p $(BUILD)
-	$(CC) $(CSTD) -Wall -Wextra -Werror -I c_gateway/include -fsyntax-only \
-	  -DSG_QNX_STATIC_CHECK=1 $(SRC)/sg_gate_qnx.c
-	@echo "qnx-static: sg_gate_qnx.c parses cleanly (stub headers)"
+	@# Delegates to Makefile.qnx so there is ONE definition of the QNX syntax
+	@# check. Duplicating the command here is how the two drifted apart before
+	@# (this copy was missing the stub include path).
+	$(MAKE) -f Makefile.qnx check-qnx-static
 
 eval: all rust
 	./eval.sh

@@ -1,6 +1,8 @@
-/* host-only syntax shim; the real declaration comes from QNX SDP 8.0
+/* c_gateway/qnx_stub/sys/iofunc.h — host-only syntax shim.
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_func_init.html
  *
  * iofunc_* helpers used by c_gateway/src/sg_gate_qnx.c. Read the header comment
  * in sys/neutrino.h first: names/arities/field names match QNX 8.0, layout does
@@ -69,7 +71,9 @@ typedef struct _iofunc_ocb {
     uint32_t       reserved[4];
 } iofunc_ocb_t;
 
-/* Real QNX: mode bits come from <sys/stat.h>. The gate needs only these. */
+/* Real QNX: mode bits come from <sys/stat.h>. The gate needs only these.
+ * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/s/stat.html
+ * These are POSIX permission constants, not measurements of anything. */
 #ifndef S_IFCHR
 #  define S_IFCHR 0x020000u
 #endif
@@ -94,25 +98,29 @@ typedef struct _iofunc_ocb {
 #ifndef S_IWGRP
 #  define S_IWGRP 0x0010u
 #endif
+/* Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/s/stat.html */
 #ifndef S_IROTH
 #  define S_IROTH 0x0004u
 #endif
 #ifndef S_IWOTH
 #  define S_IWOTH 0x0002u
 #endif
+/* Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/s/stat.html */
 
 /* ------------------------------------------------------------------------- */
 /* Attribute bookkeeping                                                      */
 /* ------------------------------------------------------------------------- */
 
-/* Real QNX 8.0 signature:
- *   int iofunc_attr_init(iofunc_attr_t *attr, mode_t mode, struct stat *dir,
- *                        struct sched_param *sched_param);
+/* Real QNX 8.0 signature.
+ * https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_attr_init.html
+ * int iofunc_attr_init(iofunc_attr_t *attr, mode_t mode, struct stat *dir,
+ *                      struct sched_param *sched_param);
  * `dir` is the directory the attribute belongs to (NULL for a driver's own
  * control node); `sched_param` supplies the dispatch priority recorded in the
  * attribute. Layout of iofunc_attr_t is host-only, the signature is real. */
 int iofunc_attr_init(iofunc_attr_t *attr, mode_t mode, struct stat *dir,
                      struct sched_param *sched_param);
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_attr_lock.html */
 int iofunc_attr_lock(iofunc_attr_t *attr);
 int iofunc_attr_unlock(iofunc_attr_t *attr);
 int iofunc_mount_track(resmgr_context_t *ctp, iofunc_mount_t *mountp);
@@ -127,6 +135,9 @@ void iofunc_ocb_free(RESMGR_OCB_T *ocb);
 /* Connect-table defaults (the iofunc "default connect" handlers)             */
 /* ------------------------------------------------------------------------- */
 
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_open_default.html
+ * The *_default family all return _RESMGR_DEFAULT for messages that are not
+ * theirs, which is what lets a custom open() fall through to the library. */
 int iofunc_open_default(resmgr_context_t *ctp, io_open_t *msg,
                         iofunc_attr_t *attr, void *extra);
 int iofunc_unlink_default(resmgr_context_t *ctp, io_unlink_t *msg,
@@ -155,6 +166,7 @@ int iofunc_umount_default(resmgr_context_t *ctp, io_unlink_t *msg,
  * driver-overridable type, NOT with iofunc_ocb_t (which is only the struct a
  * driver embeds as its first member). Using iofunc_ocb_t here would make the
  * real headers' prototypes incompatible with ours. */
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_write_verify.html */
 int iofunc_write_verify(resmgr_context_t *ctp, io_write_t *msg,
                         RESMGR_OCB_T *ocb);
 
@@ -164,6 +176,7 @@ int iofunc_write_default(resmgr_context_t *ctp, io_write_t *msg,
                          RESMGR_OCB_T *ocb);
 
 /* The _RESMGR_DEFAULT fallthrough every custom devctl handler must end with. */
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_devctl_default.html */
 int iofunc_devctl_default(resmgr_context_t *ctp, io_devctl_t *msg,
                           RESMGR_OCB_T *ocb);
 
@@ -174,6 +187,7 @@ int iofunc_devctl_default(resmgr_context_t *ctp, io_devctl_t *msg,
 /* iofunc_write_reply() replies with the accumulated iovec and the given byte
  * count; iofunc_write_short() replies with 0 bytes, which the client sees as a
  * short write. Both return _RESMGR_NOREPLY. */
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_write_reply.html */
 int iofunc_write_reply(resmgr_context_t *ctp, int nbytes);
 int iofunc_write_short(resmgr_context_t *ctp);
 

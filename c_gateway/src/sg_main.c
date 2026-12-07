@@ -1407,6 +1407,11 @@ static int sg_cmd_probe(int argc, char **argv)
 /* Dispatcher                                                                 */
 /* ------------------------------------------------------------------------- */
 
+/* SG_NO_MAIN: sg_send.c reuses sg_parse_frame_line() and provides its own
+ * main(), so the host build of sgsend compiles this file with SG_NO_MAIN to
+ * avoid two entry points. Exactly one parser implementation either way. */
+#ifndef SG_NO_MAIN
+
 int main(int argc, char **argv);
 
 int main(int argc, char **argv)
@@ -1446,3 +1451,5 @@ int main(int argc, char **argv)
     sg_cli_usage();
     return SG_EXIT_USAGE;
 }
+
+#endif /* SG_NO_MAIN */

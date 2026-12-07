@@ -84,10 +84,38 @@ MAIN_OBJS := $(MAIN_SRCS:$(SRC)/%.c=$(OBJ)/%.o)
 MAIN_OBJS := $(filter-out $(LIB_OBJS),$(MAIN_OBJS))
 
 BIN      := $(OBJ)/can-gate
+# Target-side tools (integration plan C4/C5, defect D7). Without these nothing
+# on the target can load a policy, send a frame or arm HAM, so the demo could not
+# run at all.
+CTL      := $(OBJ)/sgctl
+SEND     := $(OBJ)/sgsend
+HARM     := $(OBJ)/sg-ham-arm
 
 .PHONY: all lib install check-host check-qnx-static clean help
 
 all: $(BIN)
+
+tools: $(CTL) $(SEND) $(HARM)
+
+# The three tools link against libsgate for the header-only pieces they need
+# (frame layout, seal sizes) plus the shared JSONL parser that lives in
+# sg_main.c. They deliberately do NOT link sg_gate_qnx.c: they are clients.
+$(OBJ)/libgate-core.a: $(LIB_OBJS)
+	ar rcs $@ $(filter-out $(OBJ)/sg_gate_qnx.o,$(LIB_OBJS))
+
+$(OBJ)/sg_parse.o: $(SRC)/sg_main.c $(INC)/sg_abi.h $(INC)/sg_gate.h
+	@mkdir -p $(OBJ)
+	$(QCC) $(QNX_FLAGS) $(CFLAGS) -c $< -o $@
+
+$(CTL): $(SRC)/sg_ctl.c $(INC)/sg_devctl.h $(OBJ)/libgate-core.a
+	$(QCC) $(QNX_FLAGS) $(CFLAGS) $< $(OBJ)/libgate-core.a -o $@
+
+$(SEND): $(SRC)/sg_send.c $(OBJ)/sg_parse.o $(OBJ)/libgate-core.a
+	$(QCC) $(QNX_FLAGS) $(CFLAGS) $< $(OBJ)/sg_parse.o \
+	    $(OBJ)/libgate-core.a -o $@
+
+$(HARM): $(SRC)/sg_ham_arm.c
+	$(QCC) $(QNX_FLAGS) $(CFLAGS) $< -lham -o $@
 
 help:
 	@printf '%s\n' \
@@ -156,7 +184,14 @@ check-qnx-static:
 	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
 	    -DSG_QNX_STATIC_CHECK=1 -DSG_QNX_PROVIDE_MAIN=1 \
 	    -fsyntax-only $(SRC)/sg_gate_qnx.c
-	@echo "check-qnx-static: sg_gate_qnx.c parses cleanly against $(STUB)/ (driver + main)"
+	@# The devctl direction assertions in sg_devctl.h need foldable
+	@# definitions, not just declarations (integration plan C3).
+	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
+	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(STUB)/shim.c
+	@# Target-only tool: HAM arming (C5). The C4 clients come next.
+	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
+	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(SRC)/sg_ham_arm.c
+	@echo "check-qnx-static: sg_gate_qnx.c + sg_devctl.h parse cleanly against $(STUB)/"
 
 clean:
 	rm -rf $(OBJ) $(STAGE)
