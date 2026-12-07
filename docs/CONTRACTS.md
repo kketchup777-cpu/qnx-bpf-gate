@@ -120,8 +120,24 @@ Runtime faults: budget exhausted, stack bounds, context read out of range,
 Instruction budget counts every executed instruction, including the final
 `EXIT`. `insn_used` in telemetry is that count.
 
-`rule` attribution: the largest `rule_start[k] <= faulting_insn_index`, 1-based;
-`0` when no rule covers it.
+`rule` attribution answers "which rule decided this frame", not "where did
+execution stop". A compiler that folds every action into one trailing `EXIT`
+makes the stop index useless: the largest `rule_start[k] <= exit_index` is the
+LAST rule for every frame. Therefore:
+
+* `rule` = 1-based index of the **last conditional jump that was taken**, i.e.
+  the test instruction whose branch fired, mapped through
+  `rule_start[k] <= index < rule_start[k+1]`.
+* An unconditional `JA` never sets attribution: it is only the epilogue that
+  funnels action blocks into the shared `EXIT`.
+* `verdict == PASS` always reports `rule = 0`, because no rule fired. A PASS
+  that names a rule is actively misleading in an incident report.
+* A `FAULT` with no taken conditional jump reports the stop index, so a
+  budget-exhaustion fault still points at the instruction it died on.
+
+`sg_rule_for_insn()` itself is the plain positional mapping described above and
+is what `sg_vm_exec()` calls; the selection of *which* index to attribute is the
+executor's job.
 
 `policy_hash32` = first 4 bytes, little endian, of `SHA-256(instruction block)`.
 

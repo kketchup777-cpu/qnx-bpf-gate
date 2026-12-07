@@ -653,13 +653,18 @@ static void test_exec_torque_guard(void)
     CHECK_EQ_INT(sg_program_load(bl.b, bl.n, &prog), SG_LOAD_OK);
     CHECK_EQ_INT(sg_program_verify(&prog), SG_VERIFY_OK);
 
-    /* Over the limit: data[0..1] = 2100 > 2000 -> BLOCK via rule 2. */
+    /* Over the limit: data[0..1] = 2100 > 2000 -> BLOCK via rule 2.
+     *
+     * Attribution follows the CONDITIONAL edge that fired (CONTRACTS §5), not
+     * the trailing EXIT: insn 1 is the `jgt` whose target is the block arm, and
+     * rule_start[] = {0, 4} puts insn 1 inside rule 1. The rule id therefore
+     * names the deciding test, which is what an incident report needs. */
     frame_set_u16(&f, SG_CAN_ID_STEERING, 2100u);
     memset(&r1, 0xff, sizeof r1);
     memset(&r2, 0xff, sizeof r2);
     CHECK_EQ_INT(sg_vm_exec(&prog, &f, &r1), 0);
     CHECK_EQ_INT(r1.verdict, SG_VERDICT_BLOCK);
-    CHECK_EQ_INT(r1.rule, 2u);
+    CHECK_EQ_INT(r1.rule, 1u);
     CHECK_EQ_INT(r1.insn_used, 4u);
     CHECK_EQ_INT(r1.fault_code, SG_VM_FAULT_NONE);
 
@@ -670,11 +675,12 @@ static void test_exec_torque_guard(void)
     CHECK_EQ_INT(r2.insn_used, r1.insn_used);
     CHECK_EQ_INT(r2.fault_code, r1.fault_code);
 
-    /* Exactly at the limit is not "over": 2000 -> PASS via rule 1. */
+    /* Exactly at the limit is not "over": 2000 -> PASS, and a PASS carries no
+     * rule because nothing fired. */
     frame_set_u16(&f, SG_CAN_ID_STEERING, SG_STEER_TORQUE_LIMIT);
     CHECK_EQ_INT(sg_vm_exec(&prog, &f, &r1), 0);
     CHECK_EQ_INT(r1.verdict, SG_VERDICT_PASS);
-    CHECK_EQ_INT(r1.rule, 1u);
+    CHECK_EQ_INT(r1.rule, 0u);
     CHECK_EQ_INT(r1.insn_used, 4u);
     CHECK_EQ_INT(r1.fault_code, SG_VM_FAULT_NONE);
 
@@ -682,13 +688,13 @@ static void test_exec_torque_guard(void)
     frame_set_u16(&f, SG_CAN_ID_STEERING, SG_STEER_TORQUE_LIMIT + 1u);
     CHECK_EQ_INT(sg_vm_exec(&prog, &f, &r1), 0);
     CHECK_EQ_INT(r1.verdict, SG_VERDICT_BLOCK);
-    CHECK_EQ_INT(r1.rule, 2u);
+    CHECK_EQ_INT(r1.rule, 1u);
 
     /* Zero torque -> PASS. */
     frame_set_u16(&f, SG_CAN_ID_STEERING, 0u);
     CHECK_EQ_INT(sg_vm_exec(&prog, &f, &r1), 0);
     CHECK_EQ_INT(r1.verdict, SG_VERDICT_PASS);
-    CHECK_EQ_INT(r1.rule, 1u);
+    CHECK_EQ_INT(r1.rule, 0u);
 
     /* A frame with dlc < 2 must still be handled (zero-padded read). */
     frame_set(&f, SG_CAN_ID_STEERING, 1u, NULL);

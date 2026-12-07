@@ -684,7 +684,7 @@ def seal_case(h: Harness, kind: str) -> tuple[bool, str]:
         fh.write(
             "name sabotage_steer\nbudget 2048\ndefault pass\n"
             "rule torque id=0x120 field=u16@0 op=gt value=2000 action=block\n"
-            "rule unk id=* field=none op=ne value=0 action=block\n"
+            "rule unk id=* field=none op=eq value=0 action=block\n"
         )
     sealed = os.path.join(material, "a.sealed")
 
@@ -806,7 +806,7 @@ def _gate_fixtures(h: Harness) -> Optional[dict]:
             "name gate_steer\nbudget 2048\ndefault pass\n"
             "rule torque id=0x120 field=u16@0 op=gt value=2000 action=block\n"
             "rule steer_dlc id=0x120 field=dlc op=ne value=8 action=block\n"
-            "rule unk id=* field=none op=ne value=0 action=block\n"
+            "rule unk id=* field=none op=eq value=0 action=block\n"
             "rule thr id=0x130 field=u8@0 op=gt value=250 action=block\n"
         )
     for argv in ([h.cli, "keygen", "--private", priv, "--public", pub],

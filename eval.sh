@@ -22,7 +22,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
 
 BUILD=build
-LOGDIR="$BUILD/eval-logs"
+# Logs must NOT live under $BUILD: the clean-build check runs
+# `make clean`, which removes build/ and would turn every later log write into
+# a spurious FAIL.
+LOGDIR=".eval-logs"
+rm -rf "$LOGDIR"
 mkdir -p "$LOGDIR"
 
 QUICK=0
@@ -44,7 +48,9 @@ FAILED_NAMES=()
 # check <name> <command...>   -> runs the command, records PASS/FAIL
 check() {
   local name="$1"; shift
-  local log="$LOGDIR/$(echo "$name" | tr ' /:.' '____').log"
+  local log
+  mkdir -p "$LOGDIR"
+  log="$LOGDIR/$(echo "$name" | tr ' /:.' '____').log"
   if "$@" >"$log" 2>&1; then
     printf 'PASS  %s\n' "$name"
     PASS=$((PASS + 1))

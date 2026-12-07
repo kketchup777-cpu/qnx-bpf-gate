@@ -8,13 +8,12 @@
 //! that a *gateway* would emit for it must parse back through `view`.
 
 use sealed_gate_cli::attack::{self, Profile};
-use sealed_gate_cli::bpf::{self, ProgramSpec};
+use sealed_gate_cli::bpf::{self, Loaded, ProgramSpec};
 use sealed_gate_cli::crypto::{ed25519, sha256};
 use sealed_gate_cli::seal;
 use sealed_gate_cli::spec;
 use sealed_gate_cli::verifier;
 use sealed_gate_cli::view;
-use sealed_gate_cli::bpf::Loaded;
 use sealed_gate_cli::vm::CanFrame;
 
 /// Compile the CONTRACTS §8 sample all the way to a loaded program.
@@ -264,6 +263,91 @@ fn spec_errors_are_reported_not_ignored() {
             spec::parse(text).is_err(),
             "spec should have been rejected:\n{}",
             text
+        );
+    }
+}
+
+/// The repository's own reference policies must compile, verify, and then gate
+/// representative frames the way their own comments say they do.
+///
+/// This is the check that caught the `unknown_id` helper reading a register
+/// instead of the frame context: a policy that compiles and verifies can still
+/// be wrong at runtime, and only running real frames through it proves the
+/// compiler emitted the intended comparison.
+#[test]
+fn reference_policies_gate_frames_as_documented() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let policies = root.join("dbc/policies");
+
+    // (policy file, frame, expected verdict, why)
+    struct Case {
+        policy: &'static str,
+        label: &'static str,
+        can_id: u32,
+        dlc: u8,
+        data: [u8; 8],
+        want: u32,
+    }
+
+    let mut data_in_range = [0u8; 8];
+    data_in_range[0] = 0x64; // 100 counts
+    let mut over_torque = [0u8; 8];
+    over_torque[0] = 0xd1;
+    over_torque[1] = 0x07; // 2001 counts
+    let mut throttle_ok = [0u8; 8];
+    throttle_ok[0] = 200;
+    let mut throttle_over = [0u8; 8];
+    throttle_over[0] = 251;
+
+    let cases = [
+        // steer_guard: default pass, four block rules.
+        Case { policy: "steer_guard.spec", label: "steering in range", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_PASS },
+        Case { policy: "steer_guard.spec", label: "steering over torque", can_id: 0x120, dlc: 8, data: over_torque, want: bpf::VERDICT_BLOCK },
+        Case { policy: "steer_guard.spec", label: "steering short dlc", can_id: 0x120, dlc: 4, data: data_in_range, want: bpf::VERDICT_BLOCK },
+        Case { policy: "steer_guard.spec", label: "throttle in range", can_id: 0x130, dlc: 8, data: throttle_ok, want: bpf::VERDICT_PASS },
+        Case { policy: "steer_guard.spec", label: "throttle over range", can_id: 0x130, dlc: 8, data: throttle_over, want: bpf::VERDICT_BLOCK },
+        Case { policy: "steer_guard.spec", label: "unknown id", can_id: 0x7ff, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK },
+        // actuator_lockdown: default block; only telemetry with dlc <= 8 passes.
+        Case { policy: "actuator_lockdown.spec", label: "telemetry passes", can_id: 0x1a0, dlc: 8, data: data_in_range, want: bpf::VERDICT_PASS },
+        Case { policy: "actuator_lockdown.spec", label: "steering locked down", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK },
+        Case { policy: "actuator_lockdown.spec", label: "throttle locked down", can_id: 0x130, dlc: 8, data: throttle_ok, want: bpf::VERDICT_BLOCK },
+    ];
+
+    let mut by_policy: std::collections::BTreeMap<&str, Loaded> = std::collections::BTreeMap::new();
+    for case in &cases {
+        let loaded = by_policy.entry(case.policy).or_insert_with(|| {
+            let path = policies.join(case.policy);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
+            let parsed = spec::parse(&text)
+                .unwrap_or_else(|e| panic!("{} did not parse: {}", case.policy, e));
+            let program = spec::compile(&parsed, sha256::sha256(text.as_bytes()));
+            let blob = bpf::build(&program);
+            let loaded = bpf::load(&blob)
+                .unwrap_or_else(|(s, d)| panic!("{} did not load: {} {}", case.policy, s.name(), d));
+            verifier::verify(&loaded)
+                .unwrap_or_else(|e| panic!("{} did not verify: {}", case.policy, e));
+            loaded
+        });
+
+        let frame = CanFrame {
+            can_id: case.can_id,
+            dlc: case.dlc,
+            flags: 0,
+            seq: 1,
+            data: case.data,
+        };
+        let result = loaded.exec(&frame);
+        assert_eq!(result.fault_code, 0, "{} / {}: faulted", case.policy, case.label);
+        assert_eq!(
+            result.verdict, case.want,
+            "{} / {}: verdict {} ({}), want {} ({})",
+            case.policy,
+            case.label,
+            result.verdict,
+            sealed_gate_cli::vm::verdict_name(result.verdict),
+            case.want,
+            sealed_gate_cli::vm::verdict_name(case.want)
         );
     }
 }

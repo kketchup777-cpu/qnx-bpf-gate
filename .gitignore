@@ -21,3 +21,4 @@ node_modules/
 
 # QNX cross-build staging
 staging/
+.eval-logs
