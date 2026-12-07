@@ -16,10 +16,35 @@
 //! rejects anything the gateway could not have written. A line that fails to
 //! parse is counted separately and reported — never silently dropped, and never
 //! counted as `pass`.
+//!
+//! Plan item C7 appends two optional keys after `panics`: `"port"` (an integer:
+//! 1 chassis, 2 infotainment, 0 unbound) and `"data"` (the payload as hex). A
+//! pre-C7 file has neither, so a line with 16 keys and a line with 18 keys must
+//! both parse; anything else after `panics` is still a protocol error.
 
 use crate::report::{counters, Object};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
+
+/// The two optional C7 keys, kept out of the fixed 16 so a pre-C7 file parses
+/// unchanged. `Copy` so `Record` stays `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Extras {
+    /// Ingress port as recorded by the gateway; `None` when the line has no
+    /// `port` key (a pre-C7 file), which is not the same as `Some(0)`.
+    pub port: Option<u32>,
+    /// Payload bytes, up to the 8-byte CAN payload. Length is `data_len`.
+    pub data: [u8; 8],
+    /// How many payload bytes `data` holds; 0 when the line has no `data` key.
+    pub data_len: u8,
+}
+
+impl Extras {
+    /// Payload bytes actually present in the line.
+    pub fn payload(&self) -> &[u8] {
+        &self.data[..self.data_len as usize]
+    }
+}
 
 /// The 14 keys of CONTRACTS §6, in their fixed order.
 pub const KEYS: [&str; 16] = [
@@ -60,6 +85,21 @@ pub struct Record {
     pub latched: u64,
     pub runs: u64,
     pub panics: u64,
+    /// Optional C7 fields: ingress port and payload.
+    pub extras: Extras,
+}
+
+impl Record {
+    /// The `u16@0` value of `data` (little endian), when the line carries it.
+    /// This is the value the Torque Envelope Gate plots.
+    pub fn value_u16_at_0(&self) -> Option<u32> {
+        let p = self.extras.payload();
+        if p.len() >= 2 {
+            Some(u32::from(u16::from_le_bytes([p[0], p[1]])))
+        } else {
+            None
+        }
+    }
 }
 
 /// Why a line was rejected, with the line number for the operator.
@@ -111,6 +151,8 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
 
     let mut values: [u64; 16] = [0u64; 16];
     let mut count = 0usize;
+    let mut extras = Extras::default();
+    let mut data_seen = false;
 
     loop {
         // Key.
@@ -129,35 +171,82 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
             .map_err(|_| err("key is not UTF-8".to_string()))?;
         i += 1; // closing quote
         expect(&mut i, b':')?;
-        // Value: non-negative integer.
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let val_start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i == val_start {
-            return Err(err(format!("value for {:?} is not an unsigned integer", key)));
-        }
-        let text = std::str::from_utf8(&bytes[val_start..i])
-            .map_err(|_| err("value is not UTF-8".to_string()))?;
-        let value: u64 = text
-            .parse()
-            .map_err(|_| err(format!("value {:?} for {:?} does not fit u64", text, key)))?;
 
-        let index = KEYS
-            .iter()
-            .position(|k| *k == key)
-            .ok_or_else(|| err(format!("unknown key {:?}", key)))?;
-        if index != count {
-            return Err(err(format!(
-                "key {:?} at position {} but CONTRACTS §6 requires {:?}",
-                key, count, KEYS[count]
-            )));
+        // Values are non-negative integers, except `data`, which is a hex
+        // string. Splitting here keeps every other key's strictness intact.
+        let mut value = 0u64;
+        if key == "data" {
+            if count != KEYS.len() {
+                return Err(err(std::format!(
+                    "key \"data\" may only follow the {} CONTRACTS §6 keys",
+                    KEYS.len()
+                )));
+            }
+            if data_seen {
+                return Err(err("duplicate key \"data\"".to_string()));
+            }
+            expect(&mut i, b'"')?;
+            let hex_start = i;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return Err(err("unterminated \"data\" value".to_string()));
+            }
+            let text = std::str::from_utf8(&bytes[hex_start..i])
+                .map_err(|_| err("data is not UTF-8".to_string()))?;
+            let decoded = crate::hex::decode(text).map_err(|e| err(std::format!("data: {}", e)))?;
+            if decoded.len() > 8 {
+                return Err(err(std::format!(
+                    "data holds {} bytes, the CAN payload is at most 8",
+                    decoded.len()
+                )));
+            }
+            extras.data[..decoded.len()].copy_from_slice(&decoded);
+            extras.data_len = decoded.len() as u8;
+            data_seen = true;
+            i += 1; // closing quote
+        } else {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let val_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == val_start {
+                return Err(err(format!("value for {:?} is not an unsigned integer", key)));
+            }
+            let text = std::str::from_utf8(&bytes[val_start..i])
+                .map_err(|_| err("value is not UTF-8".to_string()))?;
+            value = text
+                .parse()
+                .map_err(|_| err(format!("value {:?} for {:?} does not fit u64", text, key)))?;
         }
-        values[index] = value;
-        count += 1;
+
+        if count < KEYS.len() {
+            if key != KEYS[count] {
+                return Err(err(format!(
+                    "key {:?} at position {} but CONTRACTS §6 requires {:?}",
+                    key, count, KEYS[count]
+                )));
+            }
+            values[count] = value;
+            count += 1;
+        } else {
+            match key {
+                "port" => {
+                    if extras.port.is_some() {
+                        return Err(err("duplicate key \"port\"".to_string()));
+                    }
+                    extras.port = Some(clamp32(value));
+                }
+                "data" => {} // handled above
+                other => {
+                    return Err(err(format!("unknown key {:?}", other)));
+                }
+            }
+        }
 
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
@@ -167,10 +256,10 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
         }
         match bytes[i] {
             b',' => {
+                // A comma is only legal when something follows it; the next
+                // iteration rejects `}` or the end of the line, so a trailing
+                // comma is still an error, just reported where it happens.
                 i += 1;
-                if count == KEYS.len() {
-                    return Err(err("trailing comma after the last key".to_string()));
-                }
             }
             b'}' => {
                 i += 1;
@@ -204,14 +293,6 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
         )));
     }
 
-    let clamp32 = |v: u64| -> u32 {
-        if v > u32::MAX as u64 {
-            u32::MAX
-        } else {
-            v as u32
-        }
-    };
-
     Ok(Record {
         v: clamp32(values[0]),
         cid: clamp32(values[1]),
@@ -229,7 +310,18 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
         latched: values[13],
         runs: values[14],
         panics: values[15],
+        extras,
     })
+}
+
+/// Saturating narrowing, so a value the gateway could not have written still
+/// reports as the largest representable one instead of wrapping.
+fn clamp32(v: u64) -> u32 {
+    if v > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        v as u32
+    }
 }
 
 /// Aggregate counters over a whole telemetry run.
@@ -409,6 +501,30 @@ pub fn read_once(path: &std::path::Path) -> crate::CliResult<Run> {
         }
     }
     Ok(Run { summary, lines })
+}
+
+/// Read every record in file order, plus the aggregate.
+///
+/// `read_once` keeps only the totals because the terminal table re-reads the
+/// file itself; the HTML renderer needs the sequence, and reading the file once
+/// is both simpler and deterministic.
+pub fn read_records(path: &std::path::Path) -> crate::CliResult<(Vec<Record>, Summary)> {
+    let text = crate::read_text(path)?;
+    let mut summary = Summary::new();
+    let mut records: Vec<Record> = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match parse_line(line, idx + 1) {
+            Ok(record) => {
+                summary.push(&record);
+                records.push(record);
+            }
+            Err(e) => summary.push_error(e),
+        }
+    }
+    Ok((records, summary))
 }
 
 /// Tail a growing telemetry file until stdin is closed.
@@ -678,6 +794,53 @@ mod tests {
         assert_eq!(s.bad_lines, 1);
         assert_eq!(s.frames, 1);
         assert!(s.last_error.is_some());
+    }
+
+    #[test]
+    fn accepts_the_c7_port_and_data_keys() {
+        let base = &SAMPLE[..SAMPLE.len() - 1];
+        let with_c7 = std::format!(
+            "{},\"port\":2,\"data\":\"d007000000000000\"}}",
+            base
+        );
+        let r = parse_line(&with_c7, 1).expect("a C7 line parses");
+        // The two optional keys carry no order: both spellings parse.
+        let swapped = std::format!(
+            "{},\"data\":\"d007000000000000\",\"port\":2}}",
+            base
+        );
+        let swapped = parse_line(&swapped, 1).expect("either order parses");
+        assert_eq!(swapped.extras.port, Some(2));
+        assert_eq!(swapped.value_u16_at_0(), Some(2000));
+        assert_eq!(r.extras.port, Some(2));
+        assert_eq!(r.extras.payload(), &[0xd0, 0x07, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(r.value_u16_at_0(), Some(2000));
+
+        // Absent is not the same as zero: a pre-C7 file has no port at all.
+        let old = parse_line(SAMPLE, 1).unwrap();
+        assert_eq!(old.extras.port, None);
+        assert_eq!(old.extras.data_len, 0);
+        assert_eq!(old.value_u16_at_0(), None);
+    }
+
+    #[test]
+    fn port_and_data_are_still_strict() {
+        let base = &SAMPLE[..SAMPLE.len() - 1];
+        let cases = [
+            std::format!("{},\"data\":\"d0070\"}}", base), // odd hex
+            std::format!("{},\"data\":\"{}\"}}", base, "00".repeat(9)), // > 8 bytes
+            std::format!("{},\"port\":\"2\"}}", base),     // string port
+            std::format!("{},\"port\":2,\"port\":2}}", base), // duplicate
+            std::format!("{},\"port\":2,\"later\":1}}", base), // unknown after port
+            std::format!("{},\"data\":\"00\",\"data\":\"00\"}}", base), // duplicate data
+        ];
+        for case in cases {
+            assert!(
+                parse_line(&case, 1).is_err(),
+                "accepted malformed C7 line {:?}",
+                case
+            );
+        }
     }
 
     #[test]

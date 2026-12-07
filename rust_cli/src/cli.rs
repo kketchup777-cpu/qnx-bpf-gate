@@ -14,6 +14,8 @@
 //! sealed-gate-cli attack  --out <jsonl> --count <n> --seed <n>
 //!                         [--profile mix|spoof|flood|malformed]
 //! sealed-gate-cli view    --telemetry <jsonl> [--once] [--json <out.json>]
+//!                         [--html <out.html> [--spec <s>] [--refresh-s <n>]
+//!                          [--evidence <text>]]
 //! sealed-gate-cli selftest
 //! ```
 //!
@@ -23,7 +25,7 @@
 
 use crate::seal::{self, BLOB_DBC, BLOB_SBOM, BLOB_TOOLCHAIN};
 use crate::spec::{self, Spec};
-use crate::{attack, bpf, hex, report, sbom, verifier, view};
+use crate::{attack, bpf, hex, html, report, sbom, verifier, view};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -63,6 +65,14 @@ pub enum Command {
         telemetry: PathBuf,
         once: bool,
         json: Option<PathBuf>,
+        /// `--html OUT`: also write the self-contained dashboard (C10).
+        html: Option<PathBuf>,
+        /// `--spec`: the policy source the limit band comes from.
+        spec: Option<PathBuf>,
+        /// `--refresh-s N`: meta-refresh period for a live render.
+        refresh_s: Option<u32>,
+        /// `--evidence "TEXT"`: the suite result line for the evidence card.
+        evidence: Option<String>,
     },
     Selftest,
 }
@@ -81,6 +91,8 @@ Usage:
   sealed-gate-cli attack  --out <jsonl> --count <n> --seed <n>
                           [--profile mix|spoof|flood|malformed]
   sealed-gate-cli view    --telemetry <jsonl> [--once] [--json <out.json>]
+                          [--html <out.html> [--spec <s>] [--refresh-s <n>]
+                           [--evidence <text>]]
   sealed-gate-cli selftest
 
 Exit codes:
@@ -161,7 +173,7 @@ impl Args {
 }
 
 /// Options that always take a value.
-const VALUED_OPTIONS: [&str; 17] = [
+const VALUED_OPTIONS: [&str; 20] = [
     "--private",
     "--public",
     "--out",
@@ -179,6 +191,9 @@ const VALUED_OPTIONS: [&str; 17] = [
     "--seed",
     "--profile",
     "--telemetry",
+    "--html",
+    "--refresh-s",
+    "--evidence",
 ];
 
 /// Parse argv (without the program name).
@@ -319,11 +334,35 @@ pub fn parse(argv: &[String]) -> crate::CliResult<Command> {
             })
         }
         "view" => {
-            args.reject_unknown(&["--telemetry", "--json"], &["--once"])?;
+            args.reject_unknown(
+                &[
+                    "--telemetry",
+                    "--json",
+                    "--html",
+                    "--spec",
+                    "--refresh-s",
+                    "--evidence",
+                ],
+                &["--once"],
+            )?;
+            let refresh_s = match args.take("--refresh-s") {
+                None => None,
+                Some(text) => Some(
+                    parse_u64(&text, 1, 86_400, "--refresh-s")?
+                        .try_into()
+                        .map_err(|_| {
+                            crate::CliError::usage("--refresh-s is out of range".to_string())
+                        })?,
+                ),
+            };
             Ok(Command::View {
                 telemetry: PathBuf::from(args.required("--telemetry")?),
                 once: args.has("--once"),
                 json: args.take("--json").map(PathBuf::from),
+                html: args.take("--html").map(PathBuf::from),
+                spec: args.take("--spec").map(PathBuf::from),
+                refresh_s,
+                evidence: args.take("--evidence"),
             })
         }
         "selftest" => {
@@ -407,7 +446,20 @@ pub fn run(command: Command, out: &mut dyn Write) -> crate::CliResult<()> {
             telemetry,
             once,
             json,
-        } => cmd_view(&telemetry, once, json.as_deref(), out),
+            html,
+            spec,
+            refresh_s,
+            evidence,
+        } => cmd_view(
+            &telemetry,
+            once,
+            json.as_deref(),
+            html.as_deref(),
+            spec.as_deref(),
+            refresh_s,
+            evidence.as_deref(),
+            out,
+        ),
         Command::Selftest => crate::selftest::run(out),
     }
 }
@@ -750,12 +802,66 @@ fn cmd_attack(
 // view
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_view(
     telemetry: &Path,
     once: bool,
     json: Option<&Path>,
+    html: Option<&Path>,
+    spec_path: Option<&Path>,
+    refresh_s: Option<u32>,
+    evidence: Option<&str>,
     out: &mut dyn Write,
 ) -> crate::CliResult<()> {
+    // The HTML dashboard is a whole-file render, so it always reads the file
+    // once; tail mode is only for the terminal table.
+    if let Some(path) = html {
+        let (records, summary) = view::read_records(telemetry)?;
+        let link = match spec_path {
+            None => None,
+            Some(p) => {
+                let text = crate::read_text(p)?;
+                // The provenance digest only feeds the sigblock trailer and does
+                // not enter the instruction block, so it cannot move the hash the
+                // band is keyed on. Zero is the honest value: this render knows
+                // nothing about the signer's source provenance.
+                let link = html::link_spec(&text, [0u8; 32]).map_err(|e| {
+                    crate::CliError::usage(std::format!("--spec {}: {}", p.display(), e))
+                })?;
+                Some(link)
+            }
+        };
+        let inputs = html::Inputs {
+            telemetry_name: file_label(telemetry),
+            records: &records,
+            summary: &summary,
+            evidence,
+            spec: link.as_ref(),
+            spec_name: spec_path.map(file_label),
+            refresh: refresh_s,
+            target: None,
+        };
+        let page = html::render(&inputs);
+        html::write(path, &page)?;
+        writeln!(
+            out,
+            "WROTE html={} frames={} seams={} spec={}",
+            path.display(),
+            records.len(),
+            page.matches("class=\"seam\"").count(),
+            spec_path.map(|p| p.display().to_string()).unwrap_or_else(|| "-".to_string())
+        )
+        .map_err(|e| crate::CliError::io("write", Path::new("<stdout>"), e))?;
+        if let Some(json) = json {
+            crate::write_file(json, html::to_json(&inputs).as_bytes())?;
+        }
+        if summary.bad_lines > 0 {
+            writeln!(out, "WARN {} malformed telemetry line(s)", summary.bad_lines)
+                .map_err(|e| crate::CliError::io("write", Path::new("<stdout>"), e))?;
+        }
+        return Ok(());
+    }
+
     if once {
         let run = view::read_once(telemetry)?;
         let table = view::render_table(&run, telemetry)?;
@@ -780,6 +886,13 @@ fn cmd_view(
         crate::write_file(path, run.summary.to_json().as_bytes())?;
     }
     Ok(())
+}
+
+/// Last path component, for a header that must not print a home directory.
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 #[cfg(test)]
@@ -848,6 +961,10 @@ mod tests {
                 telemetry: PathBuf::from("t"),
                 once: true,
                 json: Some(PathBuf::from("j")),
+                html: None,
+                spec: None,
+                refresh_s: None,
+                evidence: None,
             }
         );
         assert_eq!(parse(&argv(&["selftest"])).unwrap(), Command::Selftest);
