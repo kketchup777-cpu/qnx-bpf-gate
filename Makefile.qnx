@@ -91,9 +91,9 @@ CTL      := $(OBJ)/sgctl
 SEND     := $(OBJ)/sgsend
 HARM     := $(OBJ)/sg-ham-arm
 
-.PHONY: all lib install check-host check-qnx-static clean help
+.PHONY: all lib tools install check-host check-qnx-static clean help
 
-all: $(BIN)
+all: $(BIN) tools
 
 tools: $(CTL) $(SEND) $(HARM)
 
@@ -147,10 +147,13 @@ $(BIN): $(LIB_OBJS) $(MAIN_OBJS)
 	@mkdir -p $(OBJ)
 	$(QCC) $(QNX_LDFLAGS) $(LIB_OBJS) $(MAIN_OBJS) -o $@
 
-install: $(BIN)
+install: all
 	@mkdir -p $(STAGE)/bin $(STAGE)/secpol $(STAGE)/lib \
 	          $(STAGE)/etc/sealed-sdv
 	cp -f $(BIN) $(STAGE)/bin/can-gate
+	cp -f $(CTL) $(STAGE)/bin/sgctl
+	cp -f $(SEND) $(STAGE)/bin/sgsend
+	cp -f $(HARM) $(STAGE)/bin/sg-ham-arm
 	cp -f $(OBJ)/libsgate.a $(STAGE)/lib/libsgate.a
 	cp -f secpol/gate.pol $(STAGE)/secpol/gate.pol
 	@if [ -f "$(SEALED)" ]; then \
@@ -188,9 +191,13 @@ check-qnx-static:
 	@# definitions, not just declarations (integration plan C3).
 	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
 	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(STUB)/shim.c
-	@# Target-only tool: HAM arming (C5). The C4 clients come next.
+	@# Target-only tools: HAM arming (C5) and the control/send clients (C4).
 	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
 	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(SRC)/sg_ham_arm.c
+	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
+	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(SRC)/sg_ctl.c
+	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
+	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(SRC)/sg_send.c
 	@echo "check-qnx-static: sg_gate_qnx.c + sg_devctl.h parse cleanly against $(STUB)/"
 
 clean:

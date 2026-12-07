@@ -127,6 +127,15 @@ for t in test_crypto test_vm test_gate test_frames test_conformance; do
   fi
 done
 
+# C4 acceptance: sgsend --dry-run must encode frames exactly as sgate sim's
+# parser does, so the host demo describes what the target actually sends.
+mkdir -p "$BUILD/parity"
+if [ -x "$BUILD/test_send_parity" ] && [ -x "$BUILD/sgsend" ]; then
+  check_that "c:test_send_parity" \
+    "./$BUILD/test_send_parity ./$BUILD/sgsend $BUILD/parity"
+else
+  skip "c:test_send_parity" "sgsend/test_send_parity not built"
+fi
 
 # ---------------------------------------------------------------------------
 section "3. gateway selftest + determinism"
@@ -300,9 +309,6 @@ check_that "qnx:ham-arm-tool-sources" \
   "test -f c_gateway/src/sg_ham_arm.c"
 check_that "qnx:ham-headers-real-path" \
   "grep -q 'include <ha/ham.h>' c_gateway/src/sg_gate_qnx.c"
-
-# NOTE: the C4 client tools (sgctl/sgsend) land in the next commit; their
-# checks are added there so each commit's eval passes on its own contents.
 
 # ---------------------------------------------------------------------------
 section "7. claims / compliance verification"

@@ -45,12 +45,13 @@ TEST_BINS := \
 	$(BUILD)/test_vm \
 	$(BUILD)/test_gate \
 	$(BUILD)/test_frames \
-	$(BUILD)/test_conformance
+	$(BUILD)/test_conformance \
+	$(BUILD)/test_send_parity
 
 .PHONY: all host lib tests sgate selftest clean rust eval golden qnx-static
 all: host tests
 
-host: $(BUILD)/sgate
+host: $(BUILD)/sgate $(BUILD)/sgsend
 
 lib: $(BUILD)/libsgate.a
 
@@ -65,6 +66,26 @@ $(BUILD)/libsgate.a: $(LIB_OBJS)
 $(BUILD)/sgate: $(BUILD)/obj/sg_main.o $(HOST_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+# sgsend is portable POSIX C: it only needs posix write/open and the shared
+# frame parser, so the host can build the real binary and diff it against the
+# reference parser (integration plan C4 acceptance).
+#
+# sg_main.c owns main(), so it cannot be linked into a second program. We only
+# want its sg_parse_frame_line(), so compile it with main() renamed out of the
+# way (-Dsg_main=sg_main_unused) and let the linker drop the unreferenced body.
+# That keeps ONE parser implementation rather than copying it.
+$(BUILD)/obj/sg_main_parser.o: $(SRC)/sg_main.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DSG_NO_MAIN=1 -Wno-unused-function -c $< -o $@
+
+$(BUILD)/sgsend: $(SRC)/sg_send.c $(BUILD)/obj/sg_main_parser.o $(HOST_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(SRC)/sg_send.c $(BUILD)/obj/sg_main_parser.o $(HOST_OBJS) -o $@
+
+$(BUILD)/test_send_parity: $(TESTS)/test_send_parity.c $(BUILD)/sgsend $(HOST_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(TESTS)/test_send_parity.c $(BUILD)/obj/sg_main_parser.o $(HOST_OBJS) -o $@
 
 $(BUILD)/test_%: $(TESTS)/test_%.c $(HOST_OBJS)
 	@mkdir -p $(dir $@)
