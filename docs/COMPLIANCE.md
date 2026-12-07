@@ -1,0 +1,137 @@
+# Compliance — QNX Everywhere License §4.6(i) and what we publish
+
+This document records the licence constraint that shapes the submission, the
+exact reading we rely on, and the mechanical check that keeps us inside it.
+`verify_claims.py` enforces this file's rules on every commit.
+
+---
+
+## 1. The constraint
+
+QNX Everywhere non-commercial licence **§4.6(i)** forbids publishing performance
+or functional *evaluations or comparisons* of **QNX-provided software** — the
+RTOS kernel (`procnto`), middleware, `io-sock`, filesystem, and so on — without
+prior written approval from BlackBerry/QNX.
+
+QNX Developer Relations clarified on the hackathon forum (topic #45882) what is
+**permitted**:
+
+* Measuring and publishing performance, latency, deadline pass/fail counts,
+  fault-injection counts and unit-test pass/fail counts **of your own
+  application or workload**.
+* Demonstrating QNX features functionally in a video or document (`ham`
+  restarting a killed driver, `secpol` rejecting an unauthorised access)
+  **without** claiming QNX RTOS benchmark numbers. <!-- claims:exempt: quoting the licence clarification verbatim -->
+
+And what is **not**:
+
+* OS-vs-OS comparisons (QNX vs Linux, QNX vs FreeRTOS, …).
+* Numbers presented as the performance of QNX-provided software.
+
+## 2. Our reading, applied
+
+Every number this project publishes is one of:
+
+| Number | What it is | Orthogonal to QNX? |
+|---|---|---|
+| frames passed / blocked / dropped | our gateway's decisions on synthetic frames | yes — pure application logic |
+| sabotage cases caught / total | our test suite's assertions on our own code | yes |
+| unit-test checks pass / fail | our C and Rust test suites | yes |
+| policies accepted / rejected | our load pipeline on our own blobs | yes |
+| `insn_used` per frame | instructions our interpreter executed | yes — our VM, our bytecode |
+
+Nothing this project publishes is a measurement of `procnto`, `io-sock`, the
+filesystem, the message-passing fast path, or scheduler latency. We do not
+report boot time, IPC round-trip time, context-switch cost, or any
+QNX-vs-anything comparison — not because we could not produce such numbers, but
+because §4.6(i) does not permit publishing them without written approval, and
+because those numbers are not what the project is about.
+
+### What we say about real-time behaviour
+
+We describe *what our code does* (a `SCHED_FIFO` dispatch thread at priority 63,
+so a flooding client cannot starve the decision loop) and we **do not** attach a
+timing figure to it. The claim is architectural and falsifiable by reading
+`sg_gate_qnx.c`; the moment we attach "and it responds in N µs" we have published
+a latency evaluation of a QNX-provided mechanism and left the safe zone.
+
+## 3. Mechanical enforcement
+
+`verify_claims.py` runs inside `eval.sh` and fails the build on:
+
+1. **Benchmark vocabulary** aimed at the OS/kernel/middleware — `benchmark`,
+   `faster than`, `context switch latency … N`, `boot time … N ms`,
+   `MEASURED … kernel`. <!-- claims:exempt: lists the banned vocabulary itself -->
+2. **OS-vs-OS comparison language** — `QNX … better than Linux`, `RTOS
+   comparison`, `in comparison to FreeRTOS`.
+3. **Numeric latency claims** scoped onto QNX-provided software — `QNX … N µs …
+   latency`, `worst-case latency … for the kernel`.
+4. **Metrics without provenance** — a published `N of M` result in a submission
+   document that is not accompanied by the command that regenerates it
+   (`eval.sh`, `sabotage.py`, `make tests`).
+5. **Missing artefacts** — `LICENSE`, this file, `docs/ARCHITECTURE.md`,
+   `README.md`, the frozen ABI header, the QNX driver, the DBC, the `secpol`
+   policy, `qnx_build.sh`.
+6. **Missing AI disclosure** (see `docs/AI_DISCLOSURE.md`).
+7. **Placeholder text** in submission-facing docs.
+8. **A README that overclaims target status** — it must state plainly that SDP
+   8.0 target verification is pending until it has actually run.
+
+The patterns are listed by `python3 verify_claims.py --list-rules`.
+
+## 4. Honest statement of what has and has not run
+
+As of the last commit on `main`:
+
+**Has run, on this MacBook, natively:**
+
+* The complete C gateway logic (`sg_gate.c`, `sg_vm.c`, the crypto stack) and the
+  `sgate` host CLI.
+* The complete Rust host CLI (`sealed-gate-cli`), zero external crates.
+* The full end-to-end path: spec → signed policy → C gateway → telemetry →
+  report.
+* The adversarial suite (`sabotage.py`) and the unit suites.
+
+**Has NOT run, and is not claimed:**
+
+* `qcc -Vgcc_ntoaarch64le` cross-compilation (no QNX SDP 8.0 available; Docker
+  daemon stopped on this host).
+* Execution on QNX 8.0 `aarch64le` in QEMU.
+* `secpol` enforcement, `ham` restart, or `resmgr` attachment on a real target.
+
+`qnx_build.sh` exits 0 with an explicit `SKIPPED` line when Docker's socket is
+absent, so the missing step is visible in the build log rather than silently
+assumed. `README.md` §"Evidence of QNX Use" marks each target-side claim as
+`pending target verification` until it has been executed, and the exact
+remaining commands are listed there.
+
+## 5. What we will add when the target is available
+
+In order, each turning one "pending" label into evidence:
+
+1. `qcc -Vgcc_ntoaarch64le` build of `c_gateway` → `can-gate` ELF
+   (`readelf -h` header captured to `docs/evidence/`).
+2. Boot `mkqnximage --type=qemu --arch=aarch64le` under
+   `qemu-system-aarch64`, copy `can-gate` in, confirm `/dev/can-gate` attaches
+   and `pidin` shows the process.
+3. Run the same generated frame stream against the target and diff the
+   telemetry against the host run — the determinism claim becomes visible.
+4. `kill -9` the gateway, confirm `ham` restarts it, confirm it comes up
+   latched (frames blocked, not passed).
+5. Compile `secpol/gate.pol`, install it, and show the untrusted client being
+   denied a resource it can reach without the policy.
+
+Until each of those has run, the corresponding claim stays labelled pending.
+That is the whole point of §4.
+
+## 6. Attribution and licensing
+
+* Project code: **Apache-2.0** (`LICENSE`).
+* eBPF ABI and opcode encoding: compatible with `iovisor/ubpf` (Apache-2.0). No
+  uBPF source is vendored; the interpreter, verifier and encoder are ours. If we
+  later vendor uBPF, `NOTICE` will be updated and the Apache-2.0 attribution kept
+  intact.
+* QNX 8.0 headers/`secpol` syntax: named, not copied. `c_gateway/qnx_stub/`
+  contains host-only *shims* written by us that exist solely so a compiler with
+  no SDP present can parse the QNX source; they are never used in a QNX build and
+  say so at the top of every file.

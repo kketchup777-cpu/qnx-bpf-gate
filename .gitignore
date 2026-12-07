@@ -1,7 +1,23 @@
 .DS_Store
 __pycache__/
 *.pyc
-target/
-node_modules/
+*.pyo
+
+# Rust
+rust_cli/target/
+Cargo.lock.orig
+
+# C host build output
+build/
+
+# Generated artefacts (reproducible from eval.sh; never committed)
+out/
+*.sealed
+*.priv
+*.pub
 dist/
+node_modules/
 .env
+
+# QNX cross-build staging
+staging/

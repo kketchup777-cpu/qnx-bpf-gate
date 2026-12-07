@@ -1,0 +1,162 @@
+# Makefile.qnx — QNX 8.0 aarch64le build of the Sealed-SDV gateway.
+# SPDX-License-Identifier: Apache-2.0
+#
+# This is the TARGET build. It is driven by qnx_build.sh, which either sources
+# qnxsdp-env.sh on a machine with the SDP installed or runs the SDP container
+# (gitlab.com/qnx/projects/docker-mac, linux/amd64).
+#
+# Relationship to the host Makefile (deliberately minimal — the sources are the
+# same file, so the platform difference is a link-time choice, not a #ifdef):
+#
+#   host Makefile     libsgate.a WITHOUT sg_gate_qnx.c  + sg_gate_posix.c
+#   Makefile.qnx      libsgate.a WITHOUT sg_gate_posix.c + sg_gate_qnx.c
+#
+# Nothing here is destructive: `clean` removes only $(OBJ) and $(STAGE), and
+# `install` copies into $(STAGE) (never to a live target).
+#
+# Targets:
+#   all         libsgate.a + can-gate binary
+#   lib         libsgate.a only
+#   can-gate    the resource manager
+#   install     stage binary + libs + secpol + sealed policy into $(STAGE)
+#   check-host  run the SAME sources through the host cc (parity check)
+#   check-qnx-static  host syntax check of the QNX driver against qnx_stub/
+#   help        list targets
+
+QCC      ?= qcc
+CC       ?= cc
+
+# aarch64le is the QNX 8.0 target ABI used by the Pi/QEMU images in the demo.
+QNX_VARIANT ?= gcc_ntoaarch64le
+QNX_FLAGS   := -V$(QNX_VARIANT)
+
+OBJ   ?= build-qnx
+STAGE ?= staging
+SEALED ?= build/active.sealed
+
+SRC   := c_gateway/src
+INC   := c_gateway/include
+STUB  := c_gateway/qnx_stub
+
+CSTD := -std=c99
+
+# Strict, same list as the host build plus the QNX-specific warnings that catch
+# the mistakes a resource manager actually makes (unused params after the
+# (void) idiom, implicit conversions in message-size arithmetic).
+WARN := -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion \
+        -Wpointer-arith -Wstrict-prototypes -Wmissing-prototypes \
+        -Wcast-qual -Wwrite-strings -Wundef -Wvla
+
+# QNX 8.0 sysroot includes come from the SDP environment; qnx_stub/ is NEVER on
+# this path (it is a host-only syntax shim — see c_gateway/qnx_stub/*.h).
+QNX_CFLAGS := $(CSTD) $(WARN) -O2 $(QNX_FLAGS) -I $(INC)
+QNX_LDFLAGS := $(QNX_FLAGS)
+
+# libsgate: every platform-neutral object. sg_gate_posix.c is EXCLUDED (it is the
+# host driver); sg_gate_qnx.c is INCLUDED (it is the target driver).
+LIB_SRCS := \
+	$(SRC)/sg_crc32.c \
+	$(SRC)/sg_sha256.c \
+	$(SRC)/sg_sha512.c \
+	$(SRC)/sg_ed25519.c \
+	$(SRC)/sg_sign.c \
+	$(SRC)/sg_vm.c \
+	$(SRC)/sg_gate.c \
+	$(SRC)/sg_gate_qnx.c
+
+# Entry point. slice C's sg_main.c is the host CLI; on the target it is a valid
+# main() too, so it is used when it exists in the tree. Otherwise the QNX binding
+# supplies its own main() (SG_QNX_PROVIDE_MAIN in sg_gate_qnx.c), so `can-gate`
+# always links exactly one entry point and never zero.
+ifneq ($(wildcard $(SRC)/sg_main.c),)
+MAIN_SRCS    := $(SRC)/sg_main.c
+MAIN_DEFINES :=
+else
+MAIN_SRCS    := $(SRC)/sg_gate_qnx.c
+MAIN_DEFINES := -DSG_QNX_PROVIDE_MAIN=1
+endif
+
+LIB_OBJS := $(LIB_SRCS:$(SRC)/%.c=$(OBJ)/%.o)
+MAIN_OBJS := $(MAIN_SRCS:$(SRC)/%.c=$(OBJ)/%.o)
+
+# When the QNX binding itself is the entry point it is already in LIB_OBJS;
+# filter it out so the linker never sees the same object twice.
+MAIN_OBJS := $(filter-out $(LIB_OBJS),$(MAIN_OBJS))
+
+BIN      := $(OBJ)/can-gate
+
+.PHONY: all lib install check-host check-qnx-static clean help
+
+all: $(BIN)
+
+help:
+	@printf '%s\n' \
+	  'Makefile.qnx targets:' \
+	  '  all               build $(BIN) ($(QNX_VARIANT))' \
+	  '  lib               build $(OBJ)/libsgate.a' \
+	  '  install           stage into $(STAGE)/' \
+	  '  check-host        compile the same sources with $(CC) (host parity)' \
+	  '  check-qnx-static  syntax-check sg_gate_qnx.c against $(STUB) on the host' \
+	  '  clean             remove $(OBJ) and $(STAGE) only' \
+	  '' \
+	  'Overrides: QCC, QNX_VARIANT, OBJ, STAGE, SEALED' \
+	  '' \
+	  'entry point: $(MAIN_SRCS)'
+
+$(OBJ)/%.o: $(SRC)/%.c
+	@mkdir -p $(OBJ)
+	$(QCC) $(QNX_CFLAGS) $(if $(findstring $(SRC)/sg_gate_qnx.c,$<),$(MAIN_DEFINES),) -c $< -o $@
+
+$(OBJ)/libsgate.a: $(LIB_OBJS)
+	@mkdir -p $(OBJ)
+	$(QCC) -A $(OBJ)/libsgate.a $(LIB_OBJS)
+
+lib: $(OBJ)/libsgate.a
+
+# The binary links either slice C's main (sg_main.c) or the QNX binding's own
+# guarded main(), whichever MAIN_SRCS resolved to above — exactly one entry point.
+$(BIN): $(LIB_OBJS) $(MAIN_OBJS)
+	@mkdir -p $(OBJ)
+	$(QCC) $(QNX_LDFLAGS) $(LIB_OBJS) $(MAIN_OBJS) -o $@
+
+install: $(BIN)
+	@mkdir -p $(STAGE)/bin $(STAGE)/secpol $(STAGE)/lib \
+	          $(STAGE)/etc/sealed-sdv
+	cp -f $(BIN) $(STAGE)/bin/can-gate
+	cp -f $(OBJ)/libsgate.a $(STAGE)/lib/libsgate.a
+	cp -f secpol/gate.pol $(STAGE)/secpol/gate.pol
+	@if [ -f "$(SEALED)" ]; then \
+	    cp -f "$(SEALED)" $(STAGE)/etc/sealed-sdv/active.sealed; \
+	    echo "staged $(SEALED) -> $(STAGE)/etc/sealed-sdv/active.sealed"; \
+	else \
+	    echo "note: no sealed policy at '$(SEALED)' — target boots fail-safe"; \
+	fi
+	@echo "staged into $(STAGE)/"
+
+# Parity check: the same *platform-neutral* sources through the host compiler.
+# sg_gate_qnx.c is excluded here on purpose — it is validated by
+# check-qnx-static below, which gives it the QNX API shims it needs.
+HOST_SRCS := $(filter-out $(SRC)/sg_gate_qnx.c,$(LIB_SRCS))
+
+check-host:
+	@for f in $(HOST_SRCS); do \
+	    echo "  cc -fsyntax-only $$f"; \
+	    $(CC) $(CSTD) $(WARN) -I $(INC) -D_POSIX_C_SOURCE=200809L \
+	        -fsyntax-only $$f || exit 1; \
+	done
+	@echo "check-host: $(words $(HOST_SRCS)) sources OK (excludes sg_gate_qnx.c)"
+
+# Host syntax check of the QNX driver: no SDP needed, the shims in $(STUB) stand
+# in for <sys/resmgr.h> etc. This is the check that runs on this MacBook. It also
+# compiles the guarded main() entry point (SG_QNX_PROVIDE_MAIN) so the target
+# argv contract and the latched-exit behaviour are type-checked, not just prose.
+check-qnx-static:
+	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
+	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(SRC)/sg_gate_qnx.c
+	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
+	    -DSG_QNX_STATIC_CHECK=1 -DSG_QNX_PROVIDE_MAIN=1 \
+	    -fsyntax-only $(SRC)/sg_gate_qnx.c
+	@echo "check-qnx-static: sg_gate_qnx.c parses cleanly against $(STUB)/ (driver + main)"
+
+clean:
+	rm -rf $(OBJ) $(STAGE)

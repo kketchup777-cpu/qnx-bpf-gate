@@ -1,0 +1,203 @@
+/* host-only syntax shim; the real declaration comes from QNX SDP 8.0
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Resource-manager core declarations used by c_gateway/src/sg_gate_qnx.c.
+ * Read the header comment in sys/neutrino.h first: names/arities/field names
+ * match QNX 8.0, layout does not, and this file is never used on a target.
+ */
+#ifndef SG_QNX_STUB_SYS_RESMGR_H
+#define SG_QNX_STUB_SYS_RESMGR_H
+
+#include "neutrino.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+/* ------------------------------------------------------------------------- */
+/* Constants                                                                  */
+/* ------------------------------------------------------------------------- */
+
+/* <sys/resmgr.h>: attach any file type at this path. */
+#define _FTYPE_ANY 0
+
+/* Sizes of the default function tables filled in by iofunc_func_init(). */
+#define _RESMGR_CONNECT_NFUNCS 8
+#define _RESMGR_IO_NFUNCS 22
+
+/* Returned by iofunc_*_default() when the dcmd/iofunc message is not theirs. */
+#define _RESMGR_DEFAULT (-100)
+
+/* Returned by an io handler that already replied (MsgReply + this return). */
+#define _RESMGR_NOREPLY 0
+
+/* Attach flags (unused values kept out; the gate attaches with flags = 0). */
+#define _RESMGR_FLAG_ATTACH_LOCAL 0x0001u
+
+/* Real QNX: the reply byte count for read/write lives in ctp->status. */
+#define _IO_SET_WRITE_NBYTES(ctp, nbytes) ((ctp)->status = (int)(nbytes))
+#define _IO_SET_READ_NBYTES(ctp, nbytes)  ((ctp)->status = (int)(nbytes))
+#define _IO_WRITE_GET_NBYTES(msg)         ((msg)->i.nbytes)
+#define _IO_READ_GET_NBYTES(msg)          ((msg)->i.nbytes)
+
+/* Real QNX: the devctl payload starts right after the io_devctl_t header in
+ * the received message. The gate reads it with resmgr_msgread() instead of
+ * dereferencing this macro (multi-part safe), but the macro is part of the
+ * documented server-side API and the shim mirrors it. */
+#define _DEVCTL_DATA(msg_i) ((char *)(void *)&(msg_i) + sizeof(io_devctl_t))
+
+/* ------------------------------------------------------------------------- */
+/* Message structures (QNX 8.0 <sys/iofunc.h>/<sys/resmgr.h>)                  */
+/* ------------------------------------------------------------------------- */
+
+/* Server-side per-message context. The gate touches rcvid, iov, offset and
+ * status only; every access is by field name so the shim layout is harmless. */
+typedef struct _resmgr_context {
+    int       rcvid;
+    pid_t     info;
+    iov_t    *iov;
+    int       parts;
+    int       offset;
+    int       status;
+    unsigned  flags;
+    unsigned  reserved[2];
+} resmgr_context_t;
+
+typedef union {
+    struct _io_open {
+        uint16_t type;
+        uint16_t combine_len;
+        uint32_t mode;
+        uint32_t extralen;
+    } i;
+    struct _io_open_reply {
+        uint32_t zero;
+        uint32_t otid; /* SHIM-ONLY placeholder for the open reply header */
+        uint32_t olen;
+        uint32_t zero2;
+    } o;
+} io_open_t;
+
+typedef union {
+    struct _io_unlink {
+        uint16_t type;
+        uint16_t combine_len;
+    } i;
+} io_unlink_t;
+
+typedef union {
+    struct _io_rename {
+        uint16_t type;
+        uint16_t combine_len;
+    } i;
+} io_rename_t;
+
+typedef union {
+    struct _io_read {
+        uint16_t type;
+        uint16_t combine_len;
+        uint32_t nbytes;
+        uint32_t zero;
+    } i;
+} io_read_t;
+
+typedef union {
+    struct _io_write {
+        uint16_t type;
+        uint16_t combine_len;
+        uint32_t nbytes;
+        uint32_t zero;
+    } i;
+} io_write_t;
+
+typedef union {
+    struct _io_devctl {
+        uint16_t type;
+        uint16_t combine_len;
+        int32_t  dcmd;
+        int32_t  nbytes;
+        int32_t  zero;
+    } i;
+    struct _io_devctl_reply {
+        uint32_t zero;
+        int32_t  ret_val;
+        int32_t  nbytes;
+        int32_t  zero2;
+    } o;
+} io_devctl_t;
+
+/* ------------------------------------------------------------------------- */
+/* Attach attributes and function tables                                       */
+/* ------------------------------------------------------------------------- */
+
+typedef struct _resmgr_attr {
+    unsigned flags;
+    unsigned nparts_max;
+    unsigned msg_max_size;
+    int    (*msg_condition)(resmgr_context_t *, int, unsigned long,
+                            unsigned long);
+    unsigned num_elems;
+    void    *msgs;
+    unsigned reserved[2];
+} resmgr_attr_t;
+
+typedef struct _resmgr_connect_funcs {
+    unsigned nfuncs;
+    int (*open)(resmgr_context_t *, io_open_t *, RESMGR_OCB_T *, void *);
+    int (*unlink)(resmgr_context_t *, io_unlink_t *, RESMGR_OCB_T *);
+    int (*rename)(resmgr_context_t *, io_rename_t *, RESMGR_OCB_T *);
+    int (*mknod)(resmgr_context_t *, io_open_t *, RESMGR_OCB_T *);
+    int (*readlink)(resmgr_context_t *, io_read_t *, RESMGR_OCB_T *);
+    int (*link)(resmgr_context_t *, io_unlink_t *, RESMGR_OCB_T *);
+    int (*mount)(resmgr_context_t *, io_open_t *, RESMGR_OCB_T *);
+    int (*umount)(resmgr_context_t *, io_unlink_t *, RESMGR_OCB_T *);
+} resmgr_connect_funcs_t;
+
+typedef struct _resmgr_io_funcs {
+    unsigned nfuncs;
+    int (*read)(resmgr_context_t *, io_read_t *, RESMGR_OCB_T *);
+    int (*write)(resmgr_context_t *, io_write_t *, RESMGR_OCB_T *);
+    int (*close_dup)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*unblock)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*devctl)(resmgr_context_t *, io_devctl_t *, RESMGR_OCB_T *);
+    int (*devctl_dup)(resmgr_context_t *, io_devctl_t *, RESMGR_OCB_T *);
+    int (*lock)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*space)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*chmod)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*chown)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*utime)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*openfd)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*fdinfo)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*pathconf)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*lseek)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*mmap)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*truncate)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*sync)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*power)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*stat)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*unmount)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+    int (*reserved1)(resmgr_context_t *, void *, RESMGR_OCB_T *);
+} resmgr_io_funcs_t;
+
+/* ------------------------------------------------------------------------- */
+/* Functions                                                                  */
+/* ------------------------------------------------------------------------- */
+
+int resmgr_attach(void *dpp, resmgr_attr_t *attr, const char *path,
+                  unsigned file_type, unsigned flags,
+                  const resmgr_connect_funcs_t *connect_funcs,
+                  const resmgr_io_funcs_t *io_funcs, void *handle);
+int resmgr_detach(void *dpp, int id, unsigned flags);
+
+/* Fills both tables with the iofunc_* defaults and stamps nfuncs. */
+void iofunc_func_init(unsigned nconnect, resmgr_connect_funcs_t *connect,
+                      unsigned nio, resmgr_io_funcs_t *io);
+
+/* Copy data between the client's message/reply iovecs and the server. */
+int resmgr_msgread(resmgr_context_t *ctp, void *msg, size_t nbytes,
+                   size_t offset);
+int resmgr_msgwrite(resmgr_context_t *ctp, const void *msg, size_t nbytes,
+                    size_t offset);
+
+#endif /* SG_QNX_STUB_SYS_RESMGR_H */

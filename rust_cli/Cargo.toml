@@ -1,0 +1,22 @@
+[package]
+name = "sealed-gate-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Sealed-SDV / qnx-bpf-gate host tool: policy compiler, sealer, verifier, attack generator, telemetry viewer"
+license = "Apache-2.0"
+publish = false
+
+# Zero dependencies on purpose: std only, no build.rs, no network at build time.
+[dependencies]
+
+[[bin]]
+name = "sealed-gate-cli"
+path = "src/main.rs"
+
+[lib]
+name = "sealed_gate_cli"
+path = "src/lib.rs"
+
+[profile.release]
+panic = "abort"

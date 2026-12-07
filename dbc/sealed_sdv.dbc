@@ -1,0 +1,63 @@
+VERSION "sealed-sdv synthetic DBC 1.0"
+
+; SPDX-License-Identifier: Apache-2.0
+;
+; A deliberately small, entirely synthetic CAN DBC used by sealed-gate-cli's
+; attack generator, the policy specs in dbc/policies/*.spec, and the lab
+; decoder. It mirrors the message/field shape of a zonal steering+throttle
+; gateway without copying any OEM database. Every id, factor and limit below is
+; our own invention and matches c_gateway/include/sg_abi.h.
+;
+; Decoding contract used by both C and Rust:
+;   physical = (raw * factor) + offset          (raw = unsigned unless signed)
+; Frames are classic CAN 2.0B, 8 data bytes, little-endian (Intel) byte order.
+
+NS_ :
+
+BS_:
+
+BU_ Gateway SteeringECU ThrottleECU Infotainment
+
+; ---------------------------------------------------------------------------
+; 0x120 STEER_STATUS_1 — steering column torque feedback
+; ---------------------------------------------------------------------------
+BO_ 288 STEER_STATUS_1: 8 SteeringECU
+ SG_ SteerTorque : 0|16@1+ (0.5,-1000) [-1000|31767.5] "counts" Gateway
+ SG_ SteerAngle  : 16|16@1- (0.1,-3276.8) [-3276.8|3276.7] "deg" Gateway
+ SG_ SteerCounter: 32|8@1+ (1,0) [0|255] "" Gateway
+ SG_ SteerChecksum: 40|8@1+ (1,0) [0|255] "" Gateway
+ SG_ SteerReserved: 48|16@1+ (1,0) [0|65535] "" Gateway
+
+; SteerTorque is the load-bearing safety signal: raw values above
+; SG_STEER_TORQUE_LIMIT (2000) mean "torque demand no road wheel asked for",
+; i.e. the classic spoofed-steering attack. A legitimate ECU never exceeds it.
+
+; ---------------------------------------------------------------------------
+; 0x130 THROTTLE_CMD — accelerator pedal request
+; ---------------------------------------------------------------------------
+BO_ 304 THROTTLE_CMD: 8 ThrottleECU
+ SG_ ThrottlePos  : 0|8@1+ (0.4,0) [0|102] "%" Gateway
+ SG_ ThrottleRate : 8|8@1+ (1,0) [0|255] "" Gateway
+ SG_ ThrottleSeq  : 16|16@1+ (1,0) [0|65535] "" Gateway
+ SG_ ThrottleFlags: 32|8@1+ (1,0) [0|255] "" Gateway
+ SG_ ThrottleRsvd : 40|24@1+ (1,0) [0|16777215] "" Gateway
+
+; ThrottlePos raw > 200 is out of the pedal's mechanical range.
+
+; ---------------------------------------------------------------------------
+; 0x1A0 VEHICLE_TELEMETRY — read-only status broadcast
+; ---------------------------------------------------------------------------
+BO_ 416 VEHICLE_TELEMETRY: 8 Gateway
+ SG_ VehicleSpeed : 0|16@1+ (0.01,0) [0|655.35] "km/h" Infotainment
+ SG_ GearPosition : 16|4@1+ (1,0) [0|15] "" Infotainment
+ SG_ BrakePressure: 20|12@1+ (0.1,0) [0|409.5] "bar" Infotainment
+ SG_ Odometer     : 32|32@1+ (10,0) [0|42949672950] "m" Infotainment
+
+; ---------------------------------------------------------------------------
+; 0x7FF DIAG_RAW — arbitrary diagnostic tunnel
+; ---------------------------------------------------------------------------
+BO_ 2047 DIAG_RAW: 8 Infotainment
+ SG_ DiagPayload : 0|64@1+ (1,0) [0|18446744073709551615] "" Gateway
+
+; No ECU should ever transmit DIAG_RAW with a nonzero payload towards an
+; actuator; the reference policy treats it as unknown-id traffic.
