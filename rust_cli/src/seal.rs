@@ -30,15 +30,10 @@
 //!                   blobs[0].hash || blobs[1].hash || blobs[2].hash )
 //! ```
 //!
-//! That preimage is 21 + 32 + 32 + 4 + 96 = **185 bytes**: both frozen
-//! artefacts write the domain term as `|| 0x00 ||`, and the domain string is 20
-//! characters, so the NUL is a real 21st byte. CONTRACTS §3 prints "184" for
-//! the same formula, which is the count you get by omitting that term.
-//! [`layout::SIGN_DIGEST_BYTES`] is the implemented length (185) and
-//! [`layout::DOCUMENTED_PREIMAGE_BYTES`] is the printed one (184), so the one
-//! byte difference is a visible constant rather than an accident. If the C side
-//! turns out to hash the bare 20-byte domain, only
-//! [`layout::SIGN_DIGEST_DOMAIN`] changes.
+//! The domain string is 20 bytes and the `0x00` separator is a real 21st byte,
+//! so the preimage is 20 + 1 + 32 + 32 + 4 + 96 = **185 bytes**
+//! ([`layout::SIGN_DIGEST_BYTES`]). CONTRACTS §3 and `sg_sign.h` agree on this;
+//! the digest therefore cannot change when the envelope layout does.
 //!
 
 use crate::crypto::{ed25519, sha256};
@@ -46,22 +41,17 @@ use crate::hex;
 
 /// Every layout number from CONTRACTS §3 and `sg_sign.h`, in one place.
 pub mod layout {
-    /// Domain separator hashed into the signing preimage. `sg_sign.h` writes
-    /// the term as `SG_SIGN_DOMAIN "|| 0x00 ||"`, i.e. the 20-character string
-    /// plus a NUL byte.
+    /// Domain separator hashed into the signing preimage: `SG_SIGN_DOMAIN`
+    /// (20 bytes) followed by the `0x00` separator both frozen artefacts write
+    /// as `|| 0x00 ||`, i.e. 21 bytes total.
     pub const SIGN_DIGEST_DOMAIN: &[u8] = b"sealed-sdv/policy/v1\0";
 
     /// Bytes the preimage contributes before the three blob hashes:
     /// domain+NUL (21) + signer (32) + policy hash (32) + payload_len (4) = 89.
     pub const SIGN_DIGEST_PREFIX_BYTES: usize = 21 + 32 + 32 + 4;
-    /// Total preimage length = 21 + 32 + 32 + 4 + 3*32 = 185.
+    /// Total preimage length = 21 + 32 + 32 + 4 + 3*32 = 185. CONTRACTS §3
+    /// states exactly this: 20-byte domain + the `0x00` separator = 21.
     pub const SIGN_DIGEST_BYTES: usize = SIGN_DIGEST_PREFIX_BYTES + 3 * 32;
-    /// The byte count CONTRACTS §3 prints for this preimage. It is 184 because
-    /// the prose counts the domain as 20 characters and drops the `0x00` term;
-    /// the *formula* (which the C and Rust sides both implement) has that term,
-    /// so the real preimage is one byte longer. Kept as a named constant so the
-    /// difference is visible instead of silently "fixed" in one place.
-    pub const DOCUMENTED_PREIMAGE_BYTES: usize = 184;
 
     pub const MAGIC: &[u8; 8] = b"SGSEALv1";
     pub const VERSION: u16 = 1;
@@ -505,13 +495,10 @@ mod tests {
 
     #[test]
     fn preimage_length_is_pinned() {
-        // 21 (domain + NUL) + 32 + 32 + 4 + 3*32 = 185.
+        // CONTRACTS §3: 20-byte domain + 0x00 + 32 + 32 + 4 + 3*32 = 185.
         assert_eq!(SIGN_DIGEST_DOMAIN.len(), 21);
         assert_eq!(SIGN_DIGEST_PREFIX_BYTES, 89);
         assert_eq!(SIGN_DIGEST_BYTES, 185);
-        // The printed byte count differs from the implemented one by exactly
-        // the NUL terminator CONTRACTS §3's prose drops.
-        assert_eq!(DOCUMENTED_PREIMAGE_BYTES + 1, SIGN_DIGEST_BYTES);
         let pre = signing_preimage(&[0u8; 32], &[0u8; 32], 7, &blobs(0));
         assert_eq!(pre.len(), SIGN_DIGEST_BYTES);
         // The domain term is exactly the C string plus its NUL terminator.
@@ -548,7 +535,6 @@ mod tests {
         // independent of the payload offset above.
         assert_eq!(SIGN_DIGEST_DOMAIN.len(), 21);
         assert_eq!(SIGN_DIGEST_BYTES, 185);
-        assert_eq!(DOCUMENTED_PREIMAGE_BYTES, 184);
     }
 
     #[test]

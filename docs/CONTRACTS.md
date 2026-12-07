@@ -70,7 +70,8 @@ off 260   payload[payload_len]    the bytecode image from §2
 `digest = SHA-256("sealed-sdv/policy/v1" || 0x00 || signer_pub || policy_hash ||
 u32le(payload_len) || blobs[0].hash || blobs[1].hash || blobs[2].hash)`
 
-That is 20 + 32 + 32 + 4 + 96 = **184 bytes** of preimage.
+The domain string is 20 bytes; the preimage is 20 + 1 + 32 + 32 + 4 + 96 =
+**185 bytes** (the `0x00` separator counts).
 
 `signer_pub` must equal the pinned key; `sig` must verify. Rejection order:
 length → magic → version → layout → payload_len → body → policy_hash →

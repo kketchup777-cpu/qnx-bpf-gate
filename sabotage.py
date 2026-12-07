@@ -71,7 +71,7 @@ CLASS_ALU64, CLASS_JMP, CLASS_LDX, CLASS_STX = 0x07, 0x05, 0x01, 0x03
 OP_ADD, OP_MOV, OP_DIV = 0x00, 0xB0, 0x30
 OP_JEQ, OP_JGT, OP_EXIT, OP_CALL = 0x10, 0x20, 0x90, 0x80
 SRC_K, SRC_X = 0x00, 0x08
-SIZE_W, SIZE_DW = 0x00, 0x18
+SIZE_W, SIZE_H, SIZE_B, SIZE_DW = 0x00, 0x08, 0x10, 0x18
 MODE_IMM, MODE_MEM = 0x00, 0x60
 REG_FP = 10
 
@@ -83,6 +83,14 @@ SG_SEAL_BLOBS_LEN = 3 * SG_SEAL_BLOB_BYTES     # 108
 SG_SEAL_PAYLOAD_OFF = SG_SEAL_PREFIX_LEN + SG_SEAL_BLOBS_LEN  # 260
 SG_SEAL_SIG_OFF = 88
 SG_SEAL_BLOB_BASE = SG_SEAL_PREFIX_LEN          # first byte of blobs[0].len
+
+# Frame-context offsets (sg_abi.h). The payload starts at +8, after the CAN id,
+# the dlc/flags/seq bytes -- reading ctx+0 for "torque" is the classic mistake.
+SG_CTX_OFF_ID = 0
+SG_CTX_OFF_DLC = 4
+SG_CTX_OFF_FLAGS = 5
+SG_CTX_OFF_SEQ = 6
+SG_CTX_OFF_DATA = 8
 
 STEER_ID = 0x120
 THROTTLE_ID = 0x130
@@ -176,9 +184,13 @@ def steer_torque_policy(budget: int = 4096) -> Blob:
 
     Exactly the shape dbc/policies/steer_guard.spec compiles to:
 
-      0  r2 = *(u64*)(r1+0)      ; torque | steer-counter
+    Frame context layout (sg_abi.h): can_id at +0, dlc at +4, data[] at +8.
+    Reading the payload therefore means an offset of SG_CTX_OFF_DATA (8), NOT 0
+    -- ctx+0 is the CAN id, which would silently compare the wrong field.
+
+      0  r2 = *(u64*)(r1+8)      ; SteerTorque (u16@0) + angle (u16@2)
       1  if r2 > 2000 -> 6       ; rule 1: out-of-range torque
-      2  r3 = *(u32*)(r1+4)      ; dlc | flags | seq
+      2  r3 = *(u8*)(r1+4)       ; dlc ONLY (a u32 here would pull in seq)
       3  if r3 > 8    -> 6       ; rule 1 tail: over-long frame
       4  r0 = 0                  ; pass
       5  exit
@@ -186,22 +198,22 @@ def steer_torque_policy(budget: int = 4096) -> Blob:
       7  exit
     """
     ins = [
-        ldx(SIZE_DW, 2, 1, 0),          # 0
-        jmp(OP_JGT, 2, 2000, 4),        # 1 -> 1+1+4 = 6
-        ldx(SIZE_W, 3, 1, 4),           # 2
-        jmp(OP_JGT, 3, 8, 2),           # 3 -> 3+1+2 = 6
-        mov64(0, VERDICT_PASS),         # 4
-        exit_(),                        # 5
-        mov64(0, VERDICT_BLOCK),        # 6
-        exit_(),                        # 7
+        ldx(SIZE_DW, 2, 1, SG_CTX_OFF_DATA),   # 0: r2 = payload[0..8)
+        jmp(OP_JGT, 2, 2000, 4),               # 1 -> 6
+        ldx(SIZE_B, 3, 1, SG_CTX_OFF_DLC),     # 2: r3 = dlc byte only
+        jmp(OP_JGT, 3, 8, 2),                  # 3 -> 6
+        mov64(0, VERDICT_PASS),                # 4
+        exit_(),                               # 5
+        mov64(0, VERDICT_BLOCK),               # 6
+        exit_(),                               # 7
     ]
     return Blob(insns=ins, rule_start=[0, 6], budget=budget)
 
 
 def read_only_policy() -> Blob:
-    """Minimal valid policy: read the frame, pass."""
+    """Minimal valid policy: read the dlc byte, then pass."""
     return Blob(
-        insns=[ldx(SIZE_W, 2, 1, 4), mov64(0, VERDICT_PASS), exit_()],
+        insns=[ldx(SIZE_B, 2, 1, SG_CTX_OFF_DLC), mov64(0, VERDICT_PASS), exit_()],
         rule_start=[],
     )
 
@@ -225,6 +237,7 @@ class Harness:
         os.makedirs(self.work, exist_ok=True)
         self.quick = quick
         self.results: list[CaseResult] = []
+        self._current_layer: str = ""
         self.tmp = tempfile.mkdtemp(prefix="sabotage-", dir=self.work)
 
     # -- process helpers ----------------------------------------------------
@@ -291,7 +304,7 @@ class Harness:
                      not_pass: bool = False,
                      budget: Optional[int] = None,
                      frame: Optional[str] = None,
-                     layer: str = "vm") -> bool:
+                     layer: str = "") -> bool:
         """Assert a probe outcome.
 
         `load`/`verify`/`verdict`/`fault` pin an exact documented code.
@@ -300,6 +313,7 @@ class Harness:
         (e.g. a nonzero `reserved` field, which several framing checks may catch
         first). `not_pass` asserts the frame is never handed to the actuator.
         """
+        layer = layer or self._current_layer or "vm"
         rc, p = self.probe(blob, frame=frame, budget=budget)
         if p.get("_timeout") == "1":
             return self.record(name, layer, False, "probe TIMED OUT (must never hang)")
@@ -464,7 +478,7 @@ def register_cases(h: Harness) -> None:
     def _(h: Harness):
         # An actual infinite loop: jump back over itself.
         ins = [
-            ldx(SIZE_W, 2, 1, 4),        # 0
+            ldx(SIZE_B, 2, 1, 4),        # 0
             insn(CLASS_JMP | OP_JGT | SRC_K, 2, 0, -2, 0),  # 1: -> 0 (backward)
             exit_(),                     # 2
         ]
@@ -476,7 +490,7 @@ def register_cases(h: Harness) -> None:
     def _(h: Harness):
         # EXIT in the middle, live code after it: the tail is unreachable.
         ins = [
-            ldx(SIZE_W, 2, 1, 4),        # 0
+            ldx(SIZE_B, 2, 1, 4),        # 0
             mov64(0, VERDICT_PASS),      # 1
             exit_(),                     # 2
             mov64(0, VERDICT_BLOCK),     # 3  unreachable
@@ -507,7 +521,7 @@ def register_cases(h: Harness) -> None:
     @h.case("verifier-stack-overflow-write", "verifier")
     def _(h: Harness):
         ins = [
-            ldx(SIZE_W, 2, 1, 4),
+            ldx(SIZE_B, 2, 1, 4),
             mov64(3, 0),
             stx(SIZE_DW, REG_FP, 3, -520),   # outside [-512, -1]
             mov64(0, VERDICT_PASS),
@@ -520,7 +534,7 @@ def register_cases(h: Harness) -> None:
     @h.case("verifier-unaligned-dw-stack", "verifier")
     def _(h: Harness):
         ins = [
-            ldx(SIZE_W, 2, 1, 4),
+            ldx(SIZE_B, 2, 1, 4),
             mov64(3, 0),
             stx(SIZE_DW, REG_FP, 3, -4),     # 8-byte store at -4: misaligned
             mov64(0, VERDICT_PASS),
@@ -533,7 +547,7 @@ def register_cases(h: Harness) -> None:
     @h.case("verifier-unknown-helper-call", "verifier")
     def _(h: Harness):
         ins = [
-            ldx(SIZE_W, 2, 1, 4),
+            ldx(SIZE_B, 2, 1, 4),
             insn(CLASS_JMP | OP_CALL | SRC_K, 0, 0, 0, 7),  # helper 7 unregistered
             mov64(0, VERDICT_PASS),
             exit_(),
@@ -545,7 +559,7 @@ def register_cases(h: Harness) -> None:
     @h.case("verifier-jump-past-end", "verifier")
     def _(h: Harness):
         ins = [
-            ldx(SIZE_W, 2, 1, 4),
+            ldx(SIZE_B, 2, 1, 4),
             jmp(OP_JEQ, 2, 0, 50),           # target outside program
             mov64(0, VERDICT_PASS),
             exit_(),
@@ -557,7 +571,7 @@ def register_cases(h: Harness) -> None:
     @h.case("verifier-register-out-of-range", "verifier")
     def _(h: Harness):
         ins = [
-            ldx(SIZE_W, 2, 1, 4),
+            ldx(SIZE_B, 2, 1, 4),
             mov64(11, 0),                    # r11 does not exist
             mov64(0, VERDICT_PASS),
             exit_(),
@@ -568,7 +582,7 @@ def register_cases(h: Harness) -> None:
 
     @h.case("verifier-last-instruction-not-exit", "verifier")
     def _(h: Harness):
-        ins = [ldx(SIZE_W, 2, 1, 4), mov64(0, VERDICT_PASS)]
+        ins = [ldx(SIZE_B, 2, 1, 4), mov64(0, VERDICT_PASS)]
         b = Blob(insns=ins)
         return h.expect_probe("verifier-last-instruction-not-exit", b.build(),
                               load="ok", verify="noexit")
@@ -576,7 +590,7 @@ def register_cases(h: Harness) -> None:
     @h.case("verifier-division-by-immediate-zero", "verifier")
     def _(h: Harness):
         ins = [
-            ldx(SIZE_W, 2, 1, 4),
+            ldx(SIZE_B, 2, 1, 4),
             alu64(OP_DIV, 2, 0),             # r2 /= 0
             mov64(0, VERDICT_PASS),
             exit_(),
@@ -618,7 +632,7 @@ def register_cases(h: Harness) -> None:
     @h.case("runtime-divide-by-zero-at-exec", "runtime")
     def _(h: Harness):
         ins = [
-            ldx(SIZE_W, 2, 1, 4),
+            ldx(SIZE_B, 2, 1, 4),
             mov64(3, 0),
             insn(CLASS_ALU64 | OP_DIV | SRC_X, 2, 3, 0, 0),  # r2 /= r3 (== 0)
             mov64(0, VERDICT_PASS),
@@ -631,7 +645,7 @@ def register_cases(h: Harness) -> None:
 
     @h.case("runtime-bad-return-value", "runtime")
     def _(h: Harness):
-        ins = [ldx(SIZE_W, 2, 1, 4), mov64(0, 7), exit_()]
+        ins = [ldx(SIZE_B, 2, 1, 4), mov64(0, 7), exit_()]
         b = Blob(insns=ins)
         return h.expect_probe("runtime-bad-return-value", b.build(),
                               load="ok", verify="ok",
@@ -640,7 +654,8 @@ def register_cases(h: Harness) -> None:
     @h.case("runtime-context-read-past-end", "runtime")
     def _(h: Harness):
         # ctx is 16 bytes; a u64 load at +16 runs off the end of the frame.
-        ins = [ldx(SIZE_DW, 2, 1, 16), mov64(0, VERDICT_PASS), exit_()]
+        ins = [ldx(SIZE_DW, 2, 1, SG_CTX_OFF_DATA + 8), mov64(0, VERDICT_PASS),
+               exit_()]
         b = Blob(insns=ins)
         return h.expect_probe("runtime-context-read-past-end", b.build(),
                               not_pass=True)
@@ -1099,6 +1114,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     try:
         for name, layer, fn in cases:
+            h._current_layer = layer
             try:
                 fn(h)
             except Exception as exc:  # a case must never abort the suite

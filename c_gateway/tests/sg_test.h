@@ -178,6 +178,17 @@ static SG_T_UNUSED void sg_t_flip_hex_bit(char *hex, unsigned bit)
     hex[byte * 2u + 1u] = DIG[v & 0x0fu];
 }
 
+/* Count occurrences of a byte in a NUL-terminated string. */
+static SG_T_UNUSED size_t sg_t_count_char(const char *s, int c)
+{
+    size_t n = 0;
+    while (*s != '\0') {
+        if ((unsigned char)*s == (unsigned char)c) n++;
+        s++;
+    }
+    return n;
+}
+
 static SG_T_UNUSED size_t sg_t_hexlen(const char *hex)
 {
     return strlen(hex) / 2u;

@@ -12,6 +12,7 @@
 //! * `seal`       SGSEALv1 envelope read/write + signing digest (CONTRACTS §3)
 //! * `bpf`        eBPF instruction encoder + assembler + disassembler (§2/§5)
 //! * `verifier`   mirror of the C static verifier (§5)
+//! * `vm`         deterministic interpreter mirroring `sg_vm_exec()` (§5)
 //! * `spec`       policy spec compiler → blob (§8 → §2)
 //! * `sbom`       CycloneDX 1.5 SBOM + manifest
 //! * `attack`     deterministic synthetic CAN attack JSONL (§7)

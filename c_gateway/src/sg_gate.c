@@ -460,6 +460,7 @@ typedef struct sg_sb {
     char  *p;
     size_t cap;
     size_t n;
+    size_t keys;
     int    ok;
 } sg_sb;
 
@@ -507,9 +508,10 @@ static void sb_u64(sg_sb *b, unsigned long long v)
 
 static void sb_key(sg_sb *b, const char *key, unsigned long long v)
 {
-    if (b->n > 0u) {
+    if (b->keys > 0u) {
         sb_ch(b, ',');
     }
+    b->keys += 1u;
     sb_ch(b, '"');
     sb_lit(b, key);
     sb_ch(b, '"');
@@ -531,6 +533,7 @@ size_t sg_gate_format_telemetry(const sg_gate_t *g, const sg_can_frame_t *frame,
     b.p = tmp;
     b.cap = sizeof tmp;
     b.n = 0u;
+    b.keys = 0u;
     b.ok = 1;
     tmp[0] = '\0';
 

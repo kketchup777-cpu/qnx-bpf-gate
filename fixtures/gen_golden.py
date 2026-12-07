@@ -134,11 +134,24 @@ def force_s_ge_l(sig_hex: str) -> str:
 
 
 def noncanonical_r(sig_hex: str) -> str:
-    """Set R's high bit so its y >= p and the point encoding is non-canonical."""
-    r = bytearray(bytes.fromhex(sig_hex)[:32])
-    r[31] |= 0x80
-    r = bytes(r)
-    return (r + bytes.fromhex(sig_hex)[32:]).hex()
+    """Make R a genuinely non-canonical encoding.
+
+    Setting the sign bit only produces a *different valid point* when the bit
+    was clear; when it was already set it is a no-op and the "tampered" vector
+    would be byte-identical to its parent. Ed25519's R field carries the x-sign
+    in bit 255, so `r[31] |= 0x80` is the only bit that may be flipped without
+    changing y. If it is already set, mutate y instead by writing the
+    non-canonical value y = p, which no decompressor may accept: p = 2^255-19
+    encodes as 0x7fff...ffed in little endian.
+    """
+    raw = bytes.fromhex(sig_hex)
+    r = bytearray(raw[:32])
+    if r[31] & 0x80:
+        # y = p itself: non-canonical, must be rejected outright.
+        r = bytearray((2**255 - 19).to_bytes(32, "little"))
+    else:
+        r[31] |= 0x80
+    return (bytes(r) + raw[32:]).hex()
 
 
 def ed25519_cases():
@@ -184,9 +197,11 @@ def ed25519_cases():
         cases.append({"name": f"{name}/s-ge-l", "pub": pub_hex,
                       "msg_hex": msg_hex, "sig": force_s_ge_l(sig_hex),
                       "valid": False})
-        cases.append({"name": f"{name}/noncanonical-r", "pub": pub_hex,
-                      "msg_hex": msg_hex, "sig": noncanonical_r(sig_hex),
-                      "valid": False})
+        noncanon = noncanonical_r(sig_hex)
+        if noncanon != sig_hex:
+            cases.append({"name": f"{name}/noncanonical-r", "pub": pub_hex,
+                          "msg_hex": msg_hex, "sig": noncanon,
+                          "valid": False})
         cases.append({"name": f"{name}/zero-sig", "pub": pub_hex,
                       "msg_hex": msg_hex, "sig": "00" * 64, "valid": False})
         cases.append({"name": f"{name}/wrong-key", "pub": SMALL_ORDER_POINTS[0],
@@ -263,6 +278,25 @@ def describe_message(m: bytes) -> dict:
     raise SystemExit("gen_golden: large non-uniform message needs a descriptor")
 
 
+def assert_mutations_distinct(cases) -> None:
+    """A tampered vector that is byte-identical to a valid one is a broken test.
+
+    Both implementations would be required to accept and reject the same bytes,
+    which is impossible, so fail generation instead of pinning the ambiguity.
+    """
+    valid_sigs = {(c["pub"], c["msg_hex"], c["sig"])
+                  for c in cases if c["valid"]}
+    for c in cases:
+        if c["valid"]:
+            continue
+        key = (c["pub"], c["msg_hex"], c["sig"])
+        if key in valid_sigs:
+            raise SystemExit(
+                f"gen_golden: {c['name']} is byte-identical to a valid vector; "
+                "the mutation is a no-op and the truth table would be "
+                "self-contradictory")
+
+
 def main() -> int:
     doc = {
         "schema": 1,
@@ -276,10 +310,11 @@ def main() -> int:
                    for n, m in SHA512_CASES],
         "crc32": [dict({"name": n, "crc": crc32_hex(m)}, **describe_message(m))
                   for n, m in CRC32_CASES],
-        "ed25519": ed25519_cases(),
+        "ed25519": ed25519_cases(),  # checked by assert_mutations_distinct()
         "signing_digest": signing_cases(),
         "policy_hash32": policy_hash_cases(),
     }
+    assert_mutations_distinct(doc["ed25519"])
     json.dump(doc, sys.stdout, indent=1, sort_keys=False)
     sys.stdout.write("\n")
     return 0
