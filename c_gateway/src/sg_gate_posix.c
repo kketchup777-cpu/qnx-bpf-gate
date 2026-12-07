@@ -199,8 +199,10 @@ static void sg_posix_emit(sg_posix_sink *sink, const sg_can_frame_t *frame,
     sink->lines += 1u;
 }
 
-/* Consume one input line. Returns 1 if it counted against max_polls, 0 if the
- * line was blank and therefore carried nothing to count. */
+/* Consume one input line. Always returns 1: one input line is one ingested
+ * record, matching `sgate sim` exactly, so a blank or whitespace-only line is
+ * counted `dropped` in both drivers rather than being silently skipped. The
+ * only difference the caller cares about is that it still spends one poll. */
 static int sg_posix_handle_line(sg_posix_sink *sink, const char *line,
                                size_t len)
 {
@@ -211,15 +213,12 @@ static int sg_posix_handle_line(sg_posix_sink *sink, const char *line,
     while (end > 0u && (line[end - 1u] == '\r')) {
         end -= 1u; /* tolerate CRLF writers without treating '\r' as data */
     }
-    if (end == 0u) {
-        return 0; /* blank line: not a frame, not a drop */
-    }
 
     memset(&frame, 0, sizeof frame);
     if (sg_parse_frame_line(line, end, &frame) != 0) {
-        /* Malformed input is accounted as `dropped` and never evaluated, so it
-         * cannot become a PASS. The record still carries the line so the
-         * output stream stays 1:1 with the input stream. */
+        /* Malformed input (including a blank line) is accounted as `dropped`
+         * and never evaluated, so it cannot become a PASS. The record still
+         * carries the line so the output stream stays 1:1 with the input. */
         memset(&res, 0, sizeof res);
         res.verdict = SG_VERDICT_BLOCK;
         res.rule = 0u;
@@ -251,17 +250,16 @@ static size_t sg_posix_drain(sg_posix_sink *sink, char *buf, size_t used,
             return used;
         }
         linelen = (size_t)(nl - buf);
-        if (sg_posix_handle_line(sink, buf, linelen) != 0) {
-            *consumed += 1u;
-            if (max_polls >= 0 && *consumed >= (uint64_t)max_polls) {
-                return (size_t)-1;
-            }
-        }
+        (void)sg_posix_handle_line(sink, buf, linelen);
+        *consumed += 1u;
         rest = used - linelen - 1u;
         if (rest > 0u) {
             memmove(buf, nl + 1, rest);
         }
         used = rest;
+        if (max_polls >= 0 && *consumed >= (uint64_t)max_polls) {
+            return (size_t)-1;
+        }
     }
 }
 
@@ -349,9 +347,8 @@ int sg_posix_run(const sg_runtime_t *rt)
         if (used == SG_FRAME_LINE_MAX) {
             /* Overlong line: flush what we have as one malformed record and
              * resynchronise on the next newline. Bounded, never grows. */
-            if (sg_posix_handle_line(&sink, buf, used) != 0) {
-                consumed += 1u;
-            }
+            (void)sg_posix_handle_line(&sink, buf, used);
+            consumed += 1u;
             used = 0u;
             if (sink.failed) {
                 rc = -1;
@@ -371,9 +368,8 @@ int sg_posix_run(const sg_runtime_t *rt)
         if (got == 0) {
             /* EOF: a final line without a trailing newline is still a line. */
             if (used > 0u) {
-                if (sg_posix_handle_line(&sink, buf, used) != 0) {
-                    consumed += 1u;
-                }
+                (void)sg_posix_handle_line(&sink, buf, used);
+                consumed += 1u;
                 used = 0u;
             }
             break;

@@ -582,6 +582,58 @@ static void sg_st_fresher_gate(void)
     SG_ST(info.insn_count == 0u);
 }
 
+/* The history ring is what a live strip renders from, so pin its ordering:
+ * history_pos is the OLDEST live slot and entries read chronologically whether
+ * or not the ring has wrapped. Exactly one counter moves per evaluated frame. */
+static void sg_st_history(void)
+{
+    sg_gate_t *g = &sg_gate_instance;
+    sg_can_frame_t frame;
+    sg_vm_result_t res;
+    uint32_t i;
+    uint64_t before;
+
+    sg_gate_init(g);
+    SG_ST(g->history_len == 0u);
+    SG_ST(g->history_pos == 0u);
+
+    /* Fill exactly to capacity: the oldest entry must still be index 0. */
+    for (i = 0u; i < SG_GATE_MAX_FRAME_HISTORY; i++) {
+        sg_st_make_frame(&frame);
+        frame.seq = (uint16_t)i;
+        sg_gate_eval(g, &frame, &res);
+    }
+    SG_ST(g->history_len == SG_GATE_MAX_FRAME_HISTORY);
+    SG_ST(g->history_pos == 0u);
+    for (i = 0u; i < SG_GATE_MAX_FRAME_HISTORY; i++) {
+        uint32_t slot = (g->history_pos + i) % SG_GATE_MAX_FRAME_HISTORY;
+
+        SG_ST(g->history_ids[slot] == SG_CAN_ID_STEERING);
+    }
+
+    /* Overwrite all of them once more: length saturates, pos keeps advancing. */
+    for (i = 0u; i < SG_GATE_MAX_FRAME_HISTORY; i++) {
+        sg_st_make_frame(&frame);
+        frame.seq = (uint16_t)(100u + i);
+        sg_gate_eval(g, &frame, &res);
+    }
+    SG_ST(g->history_len == SG_GATE_MAX_FRAME_HISTORY);
+    SG_ST(g->history_pos == 0u); /* advanced by exactly one full lap */
+
+    /* One frame, one counter: accepted/blocked/dropped/faults always sums to
+     * the number of frames the gate actually decided. */
+    before = g->stats.accepted + g->stats.blocked + g->stats.dropped +
+             g->stats.faults;
+    SG_ST(before == (uint64_t)(2u * SG_GATE_MAX_FRAME_HISTORY));
+
+    sg_gate_init(g);
+    sg_st_make_frame(&frame);
+    sg_gate_eval(g, &frame, &res);
+    SG_ST(g->stats.accepted + g->stats.blocked + g->stats.dropped +
+              g->stats.faults ==
+          1u);
+}
+
 /* The built-in fail-safe image must itself load, verify and return BLOCK. */
 static void sg_st_failsafe_program(void)
 {
@@ -849,6 +901,7 @@ static int sg_cmd_selftest(void)
      * the parser's declared (len-bounded) contract. */
     sg_st_fresher_gate();
     sg_st_failsafe_program();
+    sg_st_history();
     sg_st_validate();
     sg_st_telemetry();
     sg_st_latch();

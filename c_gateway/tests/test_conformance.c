@@ -987,7 +987,7 @@ static void test_seal_fixtures(const char *dir)
             int st;
             memcpy(copy, sealed, sealed_len);
             copy[i] = (unsigned char)(copy[i] ^ 0x01u);
-            st = sg_seal_open(pinned, copy, sealed_len, NULL, NULL, NULL);
+            st = sg_seal_open(pinned, copy, sealed_len, &payload, &payload_len, NULL);
             if (st == SG_SEAL_OK) all_rejected = 0;
             if (st < SG_SEAL_ERR_SHORT || st > SG_SEAL_ERR_ATTEST)
                 all_in_range = 0;

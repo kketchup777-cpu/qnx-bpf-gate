@@ -383,9 +383,13 @@ fn exec_one(
                 jmp_op::EXIT => Ok(Step::Exit),
                 jmp_op::CALL => {
                     let helper = insn.imm;
-                    let id = regs[1] as u32;
                     match helper {
                         0 => {
+                            // `unknown_id(can_id)`: the frame context is passed
+                            // in r1, so the id comes from the context itself —
+                            // not from a register, and not from `regs[1]`
+                            // (r1 holds the context *pointer*, not a scalar).
+                            let id = u32::from_le_bytes([ctx[0], ctx[1], ctx[2], ctx[3]]);
                             regs[0] = can_id_class(id) as u64;
                         }
                         1 => {
@@ -473,7 +477,7 @@ pub fn describe(frame: &CanFrame, result: &VmResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bpf::{build, load, Header};
+    use crate::bpf::{build, load, Header, CAN_ID_STEERING, CAN_ID_TELEMETRY, CAN_ID_THROTTLE};
     use crate::spec;
 
     fn frame(id: u32, dlc: u8, data: [u8; 8]) -> CanFrame {
@@ -572,6 +576,27 @@ fn dump_sample() {
             // fired, never a value the shared tail overwrote it with.
             assert!(res.verdict <= 2);
             assert_eq!(res.fault_code, 0);
+        }
+    }
+
+    #[test]
+    fn unknown_id_helper_reads_the_frame_context() {
+        // Regression: helper 0 used to read `regs[1]`, which holds the context
+        // *pointer* (0 in this VM), so every frame was classified UNKNOWN.
+        let prog = compiled(
+            "name class_guard\nbudget 64\ndefault pass\n             rule unknown id=* field=none op=eq value=0 action=block\n",
+        );
+        let mut data = [0u8; 8];
+        data[0] = 1;
+        // A known id must NOT fire the unknown-id rule -> default pass.
+        for id in [CAN_ID_STEERING, CAN_ID_THROTTLE, CAN_ID_TELEMETRY] {
+            let res = prog.exec(&frame(id, 8, data));
+            assert_eq!(res.verdict, 0, "known id 0x{:x} was blocked", id);
+        }
+        // An unknown id must fire it -> block.
+        for id in [0x7ffu32, 0x301, 0x1ff] {
+            let res = prog.exec(&frame(id, 8, data));
+            assert_eq!(res.verdict, 1, "unknown id 0x{:x} was passed", id);
         }
     }
 

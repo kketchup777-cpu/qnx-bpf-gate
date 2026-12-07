@@ -717,16 +717,11 @@ pub fn max_emitted_insn_count(rule_count: usize) -> usize {
 /// # Rule attribution and the converged tail
 ///
 /// Every rule's action block jumps to the *single* trailing `EXIT`, and the
-/// default verdict is the fallthrough into it. That is the shape CONTRACTS §8
-/// and the CLI brief ask for, but it has one consequence worth stating plainly:
-/// because `rule_start[]` is ascending and the shared `EXIT` sits above every
-/// entry, `sg_rule_for_insn` maps the `EXIT` to the *last* rule for every
-/// frame, so the positional `rule` id saturates. Attribution by instruction
-/// index and per-rule attribution are mutually exclusive once the actions
-/// converge; the verdict itself (which is what gates a frame) stays exact.
-/// `view` reports whatever the gateway emits, so this only affects hosts that
-/// derive the id themselves, such as this compiler's own `--asm`/selftest
-/// paths. `vm::rule_for_insn` implements the contract literally.
+/// default verdict is reached through one terminal jump after the last rule
+/// block. Rule identity comes from the *conditional* edge that fired: for
+/// frame (x) that is the test instruction of rule (x), and `rule_start[]`
+/// brackets exactly that instruction, so the gateway reports the rule that
+/// actually decided the frame. A `PASS` reports rule 0 because nothing fired.
 ///
 /// A rule block is:
 ///
@@ -751,7 +746,13 @@ pub fn compile(spec: &Spec, initial_hash: [u8; 32]) -> ProgramSpec {
         rule_starts.push(cursor);
         cursor += block_len(rule);
     }
-    let act_base = cursor;
+    // Every rule block ends with its fire jump. When that jump is not taken,
+    // control falls through to the next rule -- which is correct for rules
+    // 0..n-2 but drops the LAST rule straight into action block 0 (returning
+    // that rule's verdict for a frame no rule matched). One explicit terminal
+    // jump to the default verdict closes that hole.
+    let last_fallthrough = cursor;
+    let act_base = cursor + TERMINAL_JUMP_LEN;
     let def_base = act_base + ACTION_BLOCK_LEN * rule_count;
     let total = def_base + 1 + 1;
 
@@ -763,7 +764,7 @@ pub fn compile(spec: &Spec, initial_hash: [u8; 32]) -> ProgramSpec {
         if k + 1 < rule_count {
             rule_starts[k + 1]
         } else {
-            def_base
+            last_fallthrough
         }
     };
 
@@ -805,7 +806,11 @@ pub fn compile(spec: &Spec, initial_hash: [u8; 32]) -> ProgramSpec {
         insns.push(Insn::jmp_imm(rule.op.jmp(), lhs, rule.value as i32, 0));
     }
 
-    // Action blocks: each rule's verdict, then a jump to the shared default.
+    debug_assert_eq!(insns.len(), last_fallthrough, "rule tail drift");
+    // Terminal jump: "no rule fired" -> default verdict. Patched below.
+    insns.push(Insn::ja(0));
+
+    // Action blocks: each rule's verdict, then a jump to the shared EXIT.
     for (k, rule) in spec.rules.iter().enumerate() {
         debug_assert_eq!(insns.len(), act_index(k), "action block drift");
         insns.push(Insn::mov64_imm(0, rule.action.verdict() as i32));
@@ -822,6 +827,12 @@ pub fn compile(spec: &Spec, initial_hash: [u8; 32]) -> ProgramSpec {
         let cmp_site = rule_starts[k] + block_len(rule) - 1;
         let delta = act_index(k) as i64 - cmp_site as i64 - 1;
         insns[cmp_site].offset = delta as i16;
+    }
+    // The last rule's fallthrough must reach the default verdict, not action
+    // block 0.
+    {
+        let delta = def_base as i64 - last_fallthrough as i64 - 1;
+        insns[last_fallthrough].offset = delta as i16;
     }
     // Action blocks converge on the single trailing EXIT — never on the
     // default `mov r0, ...`, which would overwrite the verdict they just set.
@@ -841,8 +852,11 @@ pub fn compile(spec: &Spec, initial_hash: [u8; 32]) -> ProgramSpec {
     }
 }
 
-/// Instructions one action block emits: `mov r0, verdict` and `ja default`.
+/// Instructions one action block emits: `mov r0, verdict` and `ja EXIT`.
 pub const ACTION_BLOCK_LEN: usize = 2;
+
+/// Terminal `ja default` emitted after the last rule block.
+pub const TERMINAL_JUMP_LEN: usize = 1;
 
 /// Exact instruction count of one rule block.
 fn block_len(rule: &Rule) -> usize {

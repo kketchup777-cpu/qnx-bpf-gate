@@ -860,6 +860,14 @@ int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
     uint32_t pc = 0u;
     uint32_t used = 0u;
     uint32_t stop_index = 0u;
+    /* Rule attribution. `stop_index` is where execution ended, which for a
+     * folded verdict tree is always the single trailing EXIT -- attributing to
+     * that index reports the LAST rule for every frame, which is worse than
+     * useless in an incident report. Instead we remember the last conditional
+     * jump that was actually taken: in a rule tree that jump is the edge out of
+     * the rule that decided the frame, so its index names the guilty rule. */
+    uint32_t rule_index = 0u;
+    int rule_index_set = 0;
     uint32_t verdict = SG_VERDICT_FAULT;
     uint32_t fault = SG_VM_FAULT_NONE;
 
@@ -1195,6 +1203,18 @@ int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
                     break;
                 }
             }
+            if (take != 0 && d.op != SG_BPF_JA) {
+                /* Only *conditional* edges carry rule identity. An unconditional
+                 * JA is how every action block funnels into the single trailing
+                 * EXIT, so counting it would overwrite the real decision edge
+                 * with the last rule's epilogue -- the exact bug that made every
+                 * frame report rule 4.
+                 *
+                 * `pc` indexes the jump itself, i.e. the instruction whose test
+                 * fired, which is what `rule_start[]` brackets. */
+                rule_index = pc;
+                rule_index_set = 1;
+            }
             pc = (take != 0) ? (uint32_t)target : pc + 1u;
             break;
         }
@@ -1215,7 +1235,15 @@ int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
         fault = SG_VM_FAULT_OPCODE;
     }
     res->verdict = verdict;
-    res->rule = sg_rule_for_insn(prog, stop_index);
+    /* `rule` answers "which rule blocked this frame", so a PASS carries 0:
+     * nothing fired. Programmeers read this field in incident reports, and a
+     * PASS that names a rule would be actively misleading. */
+    if (verdict == SG_VERDICT_PASS) {
+        res->rule = 0u;
+    } else {
+        res->rule = sg_rule_for_insn(prog, rule_index_set != 0 ? rule_index
+                                                             : stop_index);
+    }
     res->insn_used = used;
     res->fault_code = fault;
     return 0;

@@ -136,20 +136,33 @@ static void sg_gate_count(sg_stats_t *st, uint32_t verdict, int dropped)
     }
 }
 
+/* Ring of the last SG_GATE_MAX_FRAME_HISTORY decisions, oldest overwritten.
+ *
+ * `history_pos` is the slot holding the OLDEST entry and `history_len` is how
+ * many of the slots are live. Readers walk
+ *
+ *     for (i = 0; i < len; i++) entry = history[(pos + i) % MAX];
+ *
+ * which is chronological whether or not the ring has wrapped, so a live strip
+ * never has to special-case the first MAX frames. */
 static void sg_gate_push_history(sg_gate_t *g, uint32_t can_id,
                                  const sg_vm_result_t *res)
 {
-    uint32_t pos = g->history_pos;
-
-    if (pos >= SG_GATE_MAX_FRAME_HISTORY) {
-        pos = 0u;
-    }
-    g->history[pos] = *res;
-    g->history_ids[pos] = can_id;
-    pos = (pos + 1u) % SG_GATE_MAX_FRAME_HISTORY;
-    g->history_pos = pos;
     if (g->history_len < SG_GATE_MAX_FRAME_HISTORY) {
+        /* Still filling: append, oldest stays at history_pos. */
+        uint32_t slot = (g->history_pos + g->history_len) %
+                        SG_GATE_MAX_FRAME_HISTORY;
+
+        g->history[slot] = *res;
+        g->history_ids[slot] = can_id;
         g->history_len += 1u;
+    } else {
+        /* Full: overwrite the oldest slot and advance the window. */
+        uint32_t slot = g->history_pos % SG_GATE_MAX_FRAME_HISTORY;
+
+        g->history[slot] = *res;
+        g->history_ids[slot] = can_id;
+        g->history_pos = (slot + 1u) % SG_GATE_MAX_FRAME_HISTORY;
     }
 }
 

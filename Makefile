@@ -14,6 +14,10 @@ WARN    := -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion \
 OPT     ?= -O2
 SAN     ?=
 CFLAGS  := $(CSTD) $(WARN) $(OPT) $(SAN) -I c_gateway/include -D_POSIX_C_SOURCE=200809L
+# Header dependency tracking: without -MMD a change to a frozen header silently
+# leaves stale objects behind, which is exactly how a fixed verifier can appear
+# to still be broken.
+CFLAGS  += -MMD -MP
 LDFLAGS := $(SAN)
 
 BUILD   := build
@@ -105,4 +109,4 @@ clean:
 	rm -rf $(BUILD)
 	cd rust_cli && $(CARGO) clean 2>/dev/null || true
 
--include $(BUILD)/obj/*.d
+-include $(wildcard $(BUILD)/obj/*.d)

@@ -30,7 +30,12 @@ rule steer_torque_limit id=0x120 field=u16@0 op=gt value=2000 action=block
 rule steer_dlc_full     id=0x120 field=dlc    op=ne value=8    action=block
 
 # Rule 3 — no matrix entry => never forward to the actuator bus.
-rule unknown_id         id=*     field=none   op=ne value=0    action=block
+# For `id=*` the tested value is can_id_class(): UNKNOWN is 0. So the rule
+# fires when class EQUALS 0. Writing `op=ne value=0` here would invert the
+# safety property and block every known id -- which is exactly how an earlier
+# draft of this file managed to block all legitimate steering frames while
+# still "passing" a naive test suite.
+rule unknown_id         id=*     field=none   op=eq value=0    action=block
 
 # Rule 4 — pedals cannot ask for more than 100% (raw 250 at factor 0.4).
 rule throttle_range     id=0x130 field=u8@0   op=gt value=250  action=block

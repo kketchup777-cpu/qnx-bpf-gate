@@ -696,7 +696,7 @@ static size_t build_sealed(unsigned char *out, size_t cap)
     memset(out, 0, total);
     memcpy(out, SG_SEAL_MAGIC, SG_SEAL_MAGIC_LEN);
     put_u16le(out + offsetof(sg_seal_hdr_t, version), SG_SEAL_VERSION);
-    put_u16le(out + offsetof(sg_seal_hdr_t, header_len), SG_SEAL_PAYLOAD_OFF);
+    put_u16le(out + offsetof(sg_seal_hdr_t, header_len), SG_SEAL_PREFIX_LEN);
     put_u32le(out + offsetof(sg_seal_hdr_t, flags), 0);
     put_u32le(out + offsetof(sg_seal_hdr_t, blobs_len), SG_SEAL_BLOBS_LEN);
     put_u32le(out + offsetof(sg_seal_hdr_t, payload_len),
@@ -805,7 +805,8 @@ static void test_seal_open_ladder(void)
     if (payload != NULL) {
         CHECK(memcmp(payload, sealed + SG_T_BODY_OFF,
                      payload_len) == 0);
-        CHECK_EQ_INT(sg_crc32(payload, payload_len), SG_T_P7_CRC32);
+        /* §2: the CRC is stored last and covers blob[0 .. len-4). */
+        CHECK_EQ_INT(sg_crc32(payload, payload_len - 4u), SG_T_P7_CRC32);
         {
             unsigned char ph[32];
             char ph_hex[65];
@@ -815,7 +816,7 @@ static void test_seal_open_ladder(void)
         }
     }
     CHECK_EQ_INT(hdr.version, SG_SEAL_VERSION);
-    CHECK_EQ_INT(hdr.header_len, SG_SEAL_PAYLOAD_OFF);
+    CHECK_EQ_INT(hdr.header_len, SG_SEAL_PREFIX_LEN);
     CHECK_EQ_INT(hdr.payload_len, SG_T_P7_PAYLOAD_LEN);
 
     /* 1. SHORT — anything below a full header. */
@@ -852,7 +853,7 @@ static void test_seal_open_ladder(void)
     put_u16le(sealed + 10, 160);
     CHECK_EQ_INT(sg_seal_open(pinned, sealed, len, &payload, &payload_len, NULL),
                  SG_SEAL_ERR_LAYOUT);
-    put_u16le(sealed + 10, SG_SEAL_PAYLOAD_OFF);
+    put_u16le(sealed + 10, SG_SEAL_PREFIX_LEN);
     put_u32le(sealed + 12, 1);
     CHECK_EQ_INT(sg_seal_open(pinned, sealed, len, &payload, &payload_len, NULL),
                  SG_SEAL_ERR_LAYOUT);
@@ -943,19 +944,27 @@ static void test_seal_open_ladder(void)
         memcpy(sealed + 88 + 32, saved, 32);
     }
 
-    /* 10. ATTEST — an attestation blob length other than 32. */
+    /* 10. ATTEST — an attestation blob length other than 32.
+     * The blob region starts at the end of the 152-byte signed prefix, not at
+     * the payload offset: the payload begins after the blobs. */
     {
-        unsigned char *blob = sealed + SG_SEAL_PAYLOAD_OFF;
-        put_u32le(blob, 31);
+        static const size_t BLOBS = (size_t)SG_SEAL_PREFIX_LEN;
+        unsigned char *blob0 = sealed + BLOBS;
+        unsigned char *blob2 = sealed + BLOBS + 2u * sizeof(sg_seal_blob_t);
+        put_u32le(blob0, 31);
         CHECK_EQ_INT(sg_seal_open(pinned, sealed, len, &payload, &payload_len,
                                   NULL),
                      SG_SEAL_ERR_ATTEST);
-        put_u32le(blob, 32);
-        put_u32le(sealed + SG_SEAL_PAYLOAD_OFF + 2u * sizeof(sg_seal_blob_t), 33);
+        put_u32le(blob0, 32);
+        put_u32le(blob2, 33);
         CHECK_EQ_INT(sg_seal_open(pinned, sealed, len, &payload, &payload_len,
                                   NULL),
                      SG_SEAL_ERR_ATTEST);
-        put_u32le(sealed + SG_SEAL_PAYLOAD_OFF + 2u * sizeof(sg_seal_blob_t), 32);
+        put_u32le(blob2, 32);
+        /* ...and back to a valid envelope. */
+        CHECK_EQ_INT(sg_seal_open(pinned, sealed, len, &payload, &payload_len,
+                                  NULL),
+                     SG_SEAL_OK);
     }
 
     /* After all that mutation the envelope must still open — proves every
@@ -1112,14 +1121,14 @@ int main(int argc, char **argv)
     doc = sg_t_read_file(path, NULL);
     CHECK_MSG(doc != NULL, "fixtures/golden_crypto.json readable");
     if (doc != NULL) {
-        char schema[32];
+        long schema = -1;
         int checked = fixture_check_digests(doc);
         char detail[96];
         snprintf(detail, sizeof detail, "checked %d digest vectors", checked);
         CHECK_MSG(checked >= 19, detail);
-        CHECK_MSG(sg_t_json_str_of(doc, doc + strlen(doc), "schema", schema,
-                                   sizeof schema),
-                  "fixture has a schema field");
+        CHECK_MSG(sg_t_json_int_of(doc, doc + strlen(doc), "schema", &schema),
+                  "fixture has a schema number");
+        CHECK_EQ_INT(schema, 1);
         /* Ed25519 family: all 46 entries, valid == 1 and tampered == 0. */
         {
             const char *ab;

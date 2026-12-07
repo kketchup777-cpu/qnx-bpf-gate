@@ -17,6 +17,7 @@
 //! * `sbom`       CycloneDX 1.5 SBOM + manifest
 //! * `attack`     deterministic synthetic CAN attack JSONL (§7)
 //! * `view`       telemetry JSONL parser + table/JSON report (§6)
+//! * `json`       minimal strict JSON reader (fixtures, manifests)
 //! * `report`     stable JSON emission helpers shared by the subcommands
 //! * `cli`        argv parsing + subcommand dispatch (§9)
 //! * `selftest`   every internal assertion, one entry point
@@ -28,6 +29,7 @@ pub mod bpf;
 pub mod cli;
 pub mod crypto;
 pub mod hex;
+pub mod json;
 pub mod report;
 pub mod sbom;
 pub mod seal;
