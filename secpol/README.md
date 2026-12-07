@@ -1,383 +1,222 @@
 # secpol — QNX 8.0 confinement policy for `/dev/can-gate`
 
-`secpol/gate.pol` is the QNX **security policy** (secpol) source that confines the
-three actors of this project:
+`secpol/gate.pol` is the QNX **security policy** source for the three actors of
+this project. It is written in the documented QNX 8.0 policy language, and it has
+**never been through `secpolcompile`**, because no SDP is installed on the machine
+that authored it. Target test **T4** (`docs/INTEGRATION_PLAN.md` §5) is the run
+that turns this file from a reviewed declaration into an enforced one.
 
-| secpol type | who runs as it | may do |
+| secpol type | who runs as it | permissions it holds |
 |---|---|---|
-| `gate` | the `can-gate` resource manager | IPC + devctl only: path space, priority, pulses. No exec, no io, no net, no interrupts. |
-| `infotainment` | the untrusted CAN producer / head unit | open `connect` + `write` on `/dev/can-gate` and nothing else. **No `devctl`, no `read`.** |
-| `operator` | `sealed-gate-cli`, the target test harness | the only type allowed `devctl` on the gate: policy load, stats, latch, latch clear. |
+| `sg_gate_t` | the `can-gate` resource manager, and the three channels it attaches | `pathspace` ability; `allow_attach` on its own three paths |
+| `sg_chassis_t` | the actuator bridge / trusted producer | `can_gate: send` |
+| `sg_infotain_t` | the head unit, untrusted by assumption | `can_gate: send` |
+| `sg_admin_t` | `sgctl` on the target | `can_gate: observe load latch clear` |
 
-The security claim is the pair of explicit denies at the bottom of the policy:
+The permission vocabulary is the custom class `can_gate`, and it is the only join
+between this file and the C binding:
 
+```text
+class can_gate { send observe load latch clear };
 ```
-deny infotainment -> "/dev/can-gate" { devctl; read; }
-```
 
-An infotainment process may therefore *offer* CAN frames, but it cannot read the
-gate, cannot observe other producers' verdicts, and cannot replace or clear the
-enforcement policy it is being judged by.
+`tests/host/lint_secpol_class.sh` compares that set against the names
+`sg_gate_qnx.c` looks up with `secpol_get_permission(NULL, "can_gate", …, 0)` and
+fails if either side drifts. It runs in `eval.sh`. That is the *only* thing about
+this policy a host can check — see §4 for what is left to the target.
 
 ---
 
-## 0. Status of this file — read before trusting it
+## 0. What changed, and why the old file could never have compiled
 
-> **This policy has never been through the QNX 8.0 security-policy compiler.**
->
-> No QNX SDP exists on the machine it was authored on, and the SDP container
-> image is not loaded locally — `qnx_build.sh` prints `SKIPPED: SDP image … not
-> present locally` and exits 0 (it also prints `SKIPPED: docker sock absent` on a
-> machine without a running daemon). Everything that can be checked on a host
-> **is** checked on a host:
->
-> * `c_gateway/src/sg_gate_qnx.c` parses cleanly against host-only API shims
->   (`c_gateway/qnx_stub/`) under `-Wall -Wextra -Werror` plus 11 extra warnings
->   — see §7.
-> * `qnx_build.sh`, `Makefile.qnx` are syntax-checked with `sh -n`.
->
-> Everything that needs an SDP is **documented here as a target step**, with the
-> exact command, the exact expected output and the exact thing to verify. Steps
-> marked **[CONFIRM ON SDP]** are places where the tool name or the compiler
-> diagnostic wording may differ between SDP 8.0 releases; the intent of the step
-> does not change, so adjust the spelling, never the check.
+The previous revision of `gate.pol` was written in an invented grammar. It used a
+top-level `policy { … }` block, per-type `type gate { procmgr { … } }` blocks,
+`allow PROCMGR_AID_PATHSPACE;`, per-type `class { allow write; }` blocks,
+`allow path "/dev/can-gate" { … }`, and `deny infotainment -> "/dev/can-gate"`.
+None of those constructs exist. `docs/ARCHITECTURE.md` §9 records it as defect D6.
+
+The documented language is a list of statements, each ending in `;`, and it has
+**no `deny` statement at all** (QNX SDP 8.0, *Security policy language*). The
+rewrite therefore has two consequences worth stating plainly, because both look
+like omissions to a reader who expects a firewall:
+
+1. **Every restriction is an absence.** `sg_infotain_t` cannot `devctl` the gate
+   because no rule grants it, not because a rule forbids it. Each absence is
+   spelled out in a comment in `gate.pol` so a reviewer can tell a deliberate
+   omission from a forgotten grant.
+2. **`send` does not separate the two producers.** Both `sg_chassis_t` and
+   `sg_infotain_t` hold `send` on `sg_gate_t:can_gate`, because the *channel*
+   carries one type. What actually separates them is the path each was launched
+   against: the gate records ingress from the attribute of the path the client
+   opened (`ARCHITECTURE.md` §4, plan item C7) and a `field=ingress` rule in the
+   sealed policy decides. Pushing that distinction down into procnto is possible
+   — attach each ingress path with its own channel type and pass a *path-specific*
+   object type to `secpol_check_permission()` — and is deliberately left as a T4
+   decision, because it changes what the C binding must pass.
+
+Neither of those is a reduction in what the demo shows. It is what the layer
+actually does, said accurately.
 
 ---
 
-## 1. Prerequisites
+## 1. Learning mode first, secure mode second
 
-On the **host** (macOS or Linux) with QNX SDP 8.0 installed, or inside the SDP
-container used by `qnx_build.sh`:
+secpol is not a thing you write from memory and switch on. The documented
+workflow is: run the system open, let it record what the processes actually do,
+review the result, then boot with it enforced. Doing it in the other order
+produces a system that does not come up, and a demo that cannot start.
+
+### 1.1 Learning run (`--secpol=open`)
+
+`qnx.com/developers/docs/8.0/…/manual/mkqnximage_secpol.html`: with `--secpol=open`
+the system runs with policy generation on and every process unconstrained, and
+`secpolgenerate` writes what it observed to `/dev/secpolgenerate/policy`.
 
 ```sh
-# QNX SDP 8.0 environment (installed at $QNX_SDP or the default prefix).
+# On the build host, with the SDP sourced.
 . ~/qnx800/qnxsdp-env.sh
-
-echo "$QNX_HOST"     # e.g. <local-path>/host
-echo "$QNX_TARGET"   # e.g. <local-path>/target
+mkqnximage --type=qemu --arch=aarch64le --secpol=open
 ```
 
-The security-policy tooling lives under the host tools directory:
+Boot that image, run the **legitimate** demo exactly as it will be run on stage,
+and nothing else:
 
 ```sh
-ls "$QNX_HOST/usr/bin" | grep -i -e pol -e sec
+on -T sg_gate_t     -p 63f /system/bin/can-gate -k /etc/sealed-sdv/dev.pub -l /tmp/t.jsonl
+on -T sg_chassis_t  -p 40f sgsend chassis /tmp/chassis.jsonl
+on -T sg_admin_t           sgctl load /tmp/steer_guard.sealed
+on -T sg_admin_t           sgctl info
 ```
 
-**[CONFIRM ON SDP]** Record the exact binary name here for the submission, e.g.:
+Then collect the generated policy and read it:
 
 ```sh
-POLC=$(ls "$QNX_HOST/usr/bin"/ | grep -i -E '^(secpol|qsecpol|policy)' | head -1)
-echo "policy compiler = $POLC"
+cat /dev/secpolgenerate/policy > /tmp/learned.pol
 ```
 
-Every command below uses `$POLC` for exactly this reason: one variable to set,
-one place to look.
+That file is the **system-wide** policy: sshd, networking, the login shell and
+everything else that booted. `secpol/gate.pol` is not a replacement for it. The
+merge is:
+
+1. start from the learned policy;
+2. replace the parts that describe the gate and its clients with the statements
+   in `secpol/gate.pol`;
+3. keep everything else exactly as learned — including `settypeid` grants for the
+   four types if the launch lines use `on -T`, and an `allow … sg_ham_t:channel
+   connect` (or the learned equivalent) for HAM, since `sg-ham-arm` connects to a
+   channel it does not own.
+
+### 1.2 Secure run (`--secpol=secure`)
+
+```sh
+mkqnximage --type=qemu --arch=aarch64le --secpol=secure --policy secpol/gate.pol
+```
+
+With `secure`, the policy must be supplied or the system will not boot (same
+doc page). A compile error here names a line in `gate.pol`; fix the *syntax* to
+what SDP 8.0 accepts and never drop a grant to make the file compile, because the
+grant set is the design.
+
+Check the policy actually reached procnto:
+
+```sh
+pidin syspage | grep -i secur        # a security section is present
+```
 
 ---
 
-## 2. Compile the policy
+## 2. What the binding does with it
 
-```sh
-cd <repo>
-. ~/qnx800/qnxsdp-env.sh
-POLC=$(ls "$QNX_HOST/usr/bin"/ | grep -i -E '^(secpol|qsecpol|policy)' | head -1)
+`sg_gate_qnx.c` attaches with `secpol_resmgr_attach()` rather than
+`resmgr_attach()`, so the mount point's ownership and permissions come from the
+policy instead of from the source. Then:
 
-mkdir -p secpol/build
-"$QNX_HOST/usr/bin/$POLC" -o secpol/build/gate.pol.bin secpol/gate.pol
-```
+| Where | Check | Permission | On failure |
+|---|---|---|---|
+| `io_open`, ingress paths | `secpol_check_permission(&ctp->info, secpol_type_id(), p_send)` | `send` | `EPERM` |
+| `io_open`, `/dev/can-gate/ctl` | `… p_observe` | `observe` | `EPERM` |
+| `io_devctl` POLICY_LOAD | `… p_load` | `load` | `EPERM` |
+| `io_devctl PANIC_LATCH` | `… p_latch` | `latch` | `EPERM` |
+| `io_devctl LATCH_CLEAR` | `… p_clear` | `clear` | `EPERM` |
 
-**Expected artifacts and checks**
-| Check | Command | Expected |
-|---|---|---|
-| output exists and is binary, not text | `file secpol/build/gate.pol.bin` | not plain ASCII source |
-| non-trivial size | `wc -c < secpol/build/gate.pol.bin` | > 0 |
-| no compiler diagnostics | exit status of the command above | `0` |
+`secpol_check_permission()` returns `0` for permitted and `-1` with `EPERM`
+otherwise (`…/topic/secpol_check_permission.html`). A **NULL** permission handle
+counts as a refusal: `secpol_get_permission()` returns NULL when the policy has no
+such class or permission, and treating "I could not find the rule" as "allowed"
+is how a policy layer silently stops existing.
 
-If the compiler prints an unknown-construct error, the message names the line in
-`secpol/gate.pol`. Fix the *syntax* to what SDP 8.0 accepts; do not drop a grant
-or a deny — the grant set is the design, and §5 explains what each one is for.
-
----
-
-## 3. Install the policy into the IFS
-
-secpol is enforced by `procnto` from the policy image embedded in the boot image
-(IFS), not by a file dropped into a live filesystem. Build a custom IFS:
-
-```sh
-cd <repo>
-
-# 1. Bring in the two files the gate reads at start (see §6 step 3).
-mkdir -p secpol/ifs/etc/sealed-sdv/keys secpol/ifs/dev
-cp keys/signer.pub              secpol/ifs/etc/sealed-sdv/keys/          # hex text
-cp build/active.sealed          secpol/ifs/etc/sealed-sdv/active.sealed
-
-# 2. Copy the cross-compiled driver from the qnx_build.sh staging dir.
-cp staging/bin/can-gate         secpol/ifs/usr/bin/
-
-# 3. A minimal mkifs build script for the qnxpi_x64_50 / aarch64le target.
-cat > secpol/ifs/gate.ifs.build <<'EOF'
-[search=$QNX_TARGET/aarch64le/usr/lib]
-[+script] .script = {
-    SchedSet
-    display_msg "sealed-sdv gate starting"
-    /usr/bin/can-gate -k /etc/sealed-sdv/keys/signer.pub \
-                      -l /var/log/sealed-sdv/telemetry.jsonl
-}
-[type=secpol] /etc/system/security/policy.bin = secpol/build/gate.pol.bin
-[type=link] /dev/ham
-/etc/sealed-sdv/active.sealed = secpol/ifs/etc/sealed-sdv/active.sealed
-/etc/sealed-sdv/keys/signer.pub = secpol/ifs/etc/sealed-sdv/keys/signer.pub
-/usr/bin/can-gate = secpol/ifs/usr/bin/can-gate
-EOF
-
-# 4. Build the IFS.
-mkifs -v secpol/ifs/gate.ifs.build secpol/build/gate.ifs
-```
-
-**[CONFIRM ON SDP]** The `[type=secpol]` mkifs directive and the on-target policy
-path (`/etc/system/security/policy.bin` above) are the values to verify against
-`$QNX_TARGET/usr/include` and the SDP `mkifs` documentation for your release.
-The authoritative check is §4: if the type system is live, the labels appear; if
-the directive was wrong, they do not.
-
-Then boot the target from `secpol/build/gate.ifs`.
+With **no** policy loaded, `secpol_check_permission()` falls back to environment
+variables and then to "the client is root" (…/manual/check_custom_permissions.html).
+A demo without secpol therefore runs as root, and `README.md` says so.
 
 ---
 
-## 4. Verify that confinement is actually in effect
+## 3. What is verified only on the target (T4)
 
-This is the step that turns the policy from a file into a claim. Run all four on
-the target; each one is a separate piece of evidence.
+Everything in this section needs an SDP. Nothing here has been run.
 
-### 4.1 The gate is running under its type
+1. **The file compiles.** `secpolcompile` accepts `gate.pol` (or the merged
+   policy) with exit status 0 and no diagnostics.
+2. **The types are live.** `pidin` reports `can-gate` running as `sg_gate_t`, and
+   the launch lines' `-T` actually took effect.
+3. **The denies are real.** As `sg_infotain_t`:
+   - `sgctl load /tmp/steer_guard.sealed` → `EPERM`, not `ENOTTY` or `EINVAL`.
+     A wrong *kind* of failure means the request reached the gate and the policy
+     layer never saw it — record that as a failure, not a pass.
+   - `dd if=/dev/can-gate/ctl bs=16 count=1` → `EACCES`.
+4. **The allows are real.** `sgsend chassis` from `sg_chassis_t` exits 0 and the
+   gateway writes one telemetry line per frame; `sgctl info` from `sg_admin_t`
+   returns the policy hash.
+5. **The learning-run merge is complete.** Every service that booted before still
+   boots under the merged policy. This is the step that fails most often, and it
+   is a merge bug, not a gate bug.
 
-```sh
-pidin -F "%a %N %T" | grep can-gate
-```
+### 3.1 If T4 fails
 
-Expected: `can-gate` present, and the type column reports the `gate` type
-(**[CONFIRM ON SDP]** the exact `pidin` format specifier for the secpol type on
-your release — if `%T` is not it, use the one `pidin -h` lists under the security
-section).
-
-### 4.2 The policy image is the one we compiled
-
-```sh
-cksum secpol/build/gate.pol.bin        # on the host
-pidin syspage | grep -i secur          # on the target
-```
-
-Expected: the security section reports a loaded policy (not "none"/absent).
-
-### 4.3 The deny is real — infotainment cannot devctl the gate
-
-From a process labelled `infotainment` on the target:
-
-```sh
-# must FAIL with EACCES / "Permission denied", never with EINVAL/ENOTTY
-sealed-gate-cli devctl-stats /dev/can-gate ; echo "exit=$?"
-```
-
-Expected: `exit` != 0 and the error is a permission error. A wrong *type* of
-failure (e.g. ENOTTY from the gate's own `default:` branch) proves the request
-reached the driver, i.e. secpol did **not** confine it — record that as a
-failure, not a pass.
-
-Then, still as `infotainment`:
-
-```sh
-# must also FAIL: read is not granted on the node
-dd if=/dev/can-gate bs=16 count=1 2>&1 | head -1
-```
-
-### 4.4 The allow is real — infotainment can still deliver frames
-
-```sh
-# must SUCCEED, and the gate must answer with telemetry
-./send_frames /dev/can-gate attack.jsonl ; echo "exit=$?"
-tail -1 /var/log/sealed-sdv/telemetry.jsonl
-```
-
-Expected: `exit=0` and one JSON line per frame in the shape fixed by
-`docs/CONTRACTS.md` §6.
-
-**Pass condition for §4 as a whole:** 4.1 + 4.2 report the `gate` type and a
-loaded policy, 4.3 fails with permission errors, and 4.4 succeeds. That is the
-sentence "the infotainment partition cannot touch the enforcement path" with
-evidence behind it.
+Do not weaken `gate.pol` until it appears to work, and do not claim enforcement
+that was not on. `INTEGRATION_PLAN.md` §4 already fixes the outcome: demo under
+`--secpol=open` and say so in `README.md` and in the video. The sealed-policy
+layer (signature, verifier, VM, latch) is independent of secpol and is still the
+enforcement being shown.
 
 ---
 
-## 5. What each grant in `gate.pol` is for
+## 4. What this README is not
 
-Every allow in the policy maps to a line of code, so a reviewer with an SDP can
-check it without trusting this README.
-
-| Grant | Needed by |
-|---|---|
-| `gate` / `PROCMGR_AID_PATHSPACE` | `resmgr_attach(..., "/dev/can-gate", ...)` in `sg_qnx_run()` |
-| `gate` / `PROCMGR_AID_PRIORITY` | `SchedSet(0, 0, SCHED_FIFO, &param)` at `SG_SCHED_PRIO` |
-| `gate` / `PROCMGR_AID_PULSE`, `_SIGNAL` | resmgr replies, `ham_attach()`/`ham_heartbeat()` |
-| `gate` / `deny _EXEC _SPAWN _FORK _IO _NET _INTERRUPT …` | nothing may be added after start; the gate touches no hardware and no socket |
-| `gate` path `/dev/can-gate` `write devctl` | `sg_qnx_io_write()`, `sg_qnx_io_devctl()` (server side) |
-| `gate` path `/etc/sealed-sdv/keys/*.pub`, `/etc/sealed-sdv/active.sealed` | `sg_read_pubkey_hex()`, `sg_qnx_load_initial_policy(SG_INITIAL_POLICY)` |
-| `infotainment` path `/dev/can-gate` `write` only | frame ingest; deliberately **no** `devctl`, **no** `read` |
-| `operator` path `/dev/can-gate` `devctl` | `SG_DCMD_CANGATE_POLICY_LOAD` / `_POLICY_INFO` / `_PANIC_LATCH` / `_LATCH_CLEAR` / `_STATS` |
+- **Not a claim that confinement works.** §3 lists the five things a host cannot
+  check. Until T4, the file supports exactly one claim: *written in the documented
+  grammar, with each construct cited to the QNX 8.0 page it comes from.*
+- **Not a full bootable policy.** The four types, the class, the three
+  `allow_attach` statements and the permission grants are here; sshd, networking,
+  the login shell and HAM come from the learning run (§1.1).
+- **Not a file-access policy.** That the gate may read its pinned key and its boot
+  policy is a filesystem-permission question. A `mount_point` rule can be added
+  later; secpol abilities do not decide it.
 
 ---
 
-## 6. What the gate itself reads at start
-
-Two facts the policy depends on, both fixed in `c_gateway/src/sg_gate_qnx.c`:
-
-1. **Pinned signer key** — `rt->pubkey_path`, provided on the command line. The
-   policy allows `/etc/sealed-sdv/keys/*.pub`.
-2. **Initial sealed policy** — the constant `SG_INITIAL_POLICY`, i.e.
-   `/etc/sealed-sdv/active.sealed`. It is deliberately *not* a sibling of the
-   device node and *not* `rt->log_path`: a boot-time policy that can be planted
-   next to the device path is a policy an attacker can plant. A missing or
-   rejected image does not stop the resource manager — the gate stays in its
-   built-in block-everything fail-safe, the latch is raised, and
-   `devctl(POLICY_INFO)` reports it — because the device must stay available for
-   an operator to load a good image into.
-3. **Telemetry sink** — `rt->log_path`, opened append; if it cannot be opened the
-   gateway logs to stderr and keeps running (telemetry never gates traffic).
-
----
-
-## 7. Target verification checklist for the QNX binding
-
-`sg_gate_qnx.c` compiles on the host against shims, which proves the source is
-well-formed C99 and self-consistent — it does **not** prove the signatures match
-the SDP. Confirm each of these on the target before the demo; they are the exact
-set the source depends on:
+## 5. Host checks that do run
 
 ```sh
-# 1. The real headers are the ones being used (not the host shims).
-grep -R "ham_attach"            "$QNX_TARGET/usr/include/sys/ham.h"
-grep -R "dispatch_create_channel" "$QNX_TARGET/usr/include/sys/dispatch.h"
-grep -R "iofunc_attr_init"      "$QNX_TARGET/usr/include/sys/iofunc.h"
-grep -R "SchedSet"              "$QNX_TARGET/usr/include/sys/sched.h"
-grep -R "thread_pool_create"    "$QNX_TARGET/usr/include/sys/dispatch.h"
-grep -R "resmgr_msgread\|resmgr_msgwrite" "$QNX_TARGET/usr/include/sys/resmgr.h"
-
-# 2. Signatures that were checked without an SDP (see the file's own comments).
-grep -A3 -E "ham_attach|ham_action|ham_heartbeat"   "$QNX_TARGET/usr/include/sys/ham.h"
-grep -A3 "iofunc_attr_init"                          "$QNX_TARGET/usr/include/sys/iofunc.h"
-
-# 3. Key constants.
-grep -R "PROCMGR_AID_" "$QNX_TARGET/usr/include/sys/procmgr.h" | head -40
+tests/host/lint_secpol_class.sh           # class can_gate == names looked up in C
+tests/host/lint_secpol_class.test.sh      # and the lint can actually fail
 ```
 
-Expected: each symbol is present with the arity used in
-`c_gateway/src/sg_gate_qnx.c`. If one differs, fix the call site — the shim is
-the wrong side of the comparison by definition.
+`lint_secpol_class.sh` exits 0 on a match, 1 on a mismatch in either direction,
+and prints `SKIP` (exit 0) while `sg_gate_qnx.c` contains no `can_gate` lookup at
+all — which is the case until the C side of C11 lands. A skip is printed rather
+than passed silently, so "no verdict yet" cannot be read as "verified".
 
-Two specific items the host check cannot settle:
-
-* `iofunc_attr_init()` is called as
-  `iofunc_attr_init(&sg_attr, mode, NULL /* dir */, &param /* sched_param */)`.
-  Confirm the third and fourth parameters are `struct stat *` and
-  `struct sched_param *` in SDP 8.0.
-* `ham_attach()` is called with six arguments, the last two being
-  condition flags and an action. Confirm the SDP's `sys/ham.h` (some releases
-  ship `ham.h` at a different path).
-
-### 2.0 Cross-build prerequisites (verified 2026-12-07)
-
-`qnx_build.sh` will tell you which of these is missing, in order, and exits 0
-with a `SKIPPED:` line rather than failing a build that has nothing to build
-against.
-
-1. **Docker Desktop running**, `linux/amd64` emulation available. On this host:
-   `docker info` reports `OSType=linux Arch=aarch64 Version=29.2.1`, and
-   `docker run --rm --platform linux/amd64 alpine:3.20 uname -m` prints
-   `x86_64`, so the SDP's x86_64 host toolchain can execute under emulation.
-2. **Docker CLI and credential helper reachable.** The CLI is at
-   `/usr/local/bin/docker`; `docker-credential-desktop` sits next to the real
-   binary in `/Applications/Docker.app/Contents/Resources/bin`. With that
-   directory off `PATH`, every pull fails with
-   `exec: docker-credential-desktop: executable file not found`.
-   `qnx_build.sh` adds the CLI's own directory to `PATH` automatically.
-3. **Access to the SDP image.** `gitlab.com/qnx/projects/docker-mac` requires
-   authentication; an anonymous `docker pull` returns `403 Forbidden` from
-   GitLab's sign-in redirect. Run `docker login gitlab.com` first, then
-   `QNX_PULL=1 ./qnx_build.sh`.
-4. **A myQNX licence and the SDP 8.0 install.** Sign in to myQNX, accept the QNX
-   Everywhere non-commercial licence (keep only one active licence per account),
-   then install Linux 64-bit Host Tools + SDP 8.0 via QNX Software Center so
-   that `/opt/qnx800/qnxsdp-env.sh` exists inside the container. This step is
-   manual and licensed; the scripts deliberately do not automate or fake it.
-   If the image runs but has no SDK, `qnx_build.sh`'s pre-flight detects that and
-   prints these steps instead of dying on a missing `source` target.
-
-## 7.1 Cross-slice note: the sealed-header constant (resolved)
-
-Earlier in this slice's work, `c_gateway/include/sg_sign.h` asserted
-`sizeof(sg_seal_hdr_t) == SG_SEAL_HEADER_LEN == 152` while the struct measured
-260 bytes (`blobs[3]` of `4 + 32`), so every compile of the header failed. The
-orchestrator has since re-anchored that assert on `SG_SEAL_PAYLOAD_OFF`
-(`SG_SEAL_PREFIX_LEN + SG_SEAL_BLOBS_LEN`, i.e. 260, matching the payload offset
-in `docs/CONTRACTS.md` §3).
-
-Nothing in this slice needed to change for that: the QNX binding only passes
-`sg_seal_hdr_t` around by pointer through `sg_gate_load_policy()`. Recorded here
-so the fix is traceable, and because any *target* verification run must be done
-against the corrected header — a stale checkout will reproduce the old assert
-failure in `sg_sign.h`, not in anything under `secpol/`.
+Why set equality is the right host-side check: a name the policy does not declare
+makes `secpol_get_permission()` return NULL (so the service quietly stops working,
+because NULL is a refusal), and a name only the policy declares is a grant nobody
+checks — a permission that looks enforced and is not. Both are text-level facts,
+so both are checkable without an SDP.
 
 ---
 
-## 8. Graceful fallback (clearly labelled: reduced scope, honestly stated)
+## 6. Removing the policy
 
-**Use this if the custom IFS rebuild is not available** — e.g. the demo runs on a
-stock QNX 8.0 image or a QEMU target where `mkifs` cannot be re-run in time.
-
-Do **not** pretend the secpol layer is active. Instead:
-
-1. Run the gateway under the **default** QNX policy:
-
-   ```sh
-   /usr/bin/can-gate -k /etc/sealed-sdv/keys/signer.pub \
-                     -l /var/log/sealed-sdv/telemetry.jsonl
-   pidin -F "%a %N" | grep can-gate     # running, but NOT confined to type `gate`
-   ```
-
-2. Demonstrate the **enforcement** that does not depend on secpol — the sealed
-   policy VM — with the sabotage suite:
-
-   ```sh
-   cd <repo>
-   ./sabotage.py                    # host-verifiable, same VM code as the target
-   ./eval.sh
-   ```
-
-   This proves, on the exact code the target runs: tampered policy rejected
-   (`SG_PANIC_TAMPER`), crafted bytecode rejected (`SG_PANIC_VERIFIER`), budget
-   exhaustion fails closed (`SG_PANIC_INSN_BUDGET`), malformed CAN frames counted
-   as `dropped` and never passed, and the fail-safe latch blocking all traffic.
-
-3. State the scope difference in one sentence, to judges and in the README:
-
-   > The sealed-policy enforcement layer (signature + verifier + VM + latch) is
-   > demonstrated on the target and in the host suite. The QNX secpol
-   > confinement layer (`secpol/gate.pol`) is compiled and verified separately
-   > against a custom IFS; where a custom IFS is unavailable, confinement is
-   > shown by the default policy only and the secpol layer is documented, not
-   > demonstrated.
-
-**What remains unproven in fallback mode:** that a compromised infotainment
-process is denied `devctl` on the gate *by the kernel policy layer*. What is
-still proven: even if it reaches the gate, it cannot get a policy loaded —
-`sg_gate_load_policy()` verifies the Ed25519 signature against the pinned key
-before anything else, so a caller without the private key can only produce
-`SG_PANIC_TAMPER`.
-
----
-
-## 9. Removing the policy
-
-Rebuild the IFS without the `[type=secpol]` line and reflash, or boot the stock
-image. There is no runtime "disable secpol" command, by design; nothing here
-destroys state or touches a live system on its own.
+Rebuild the IFS without `--secpol=secure` and reflash, or boot the stock image.
+There is no runtime "disable secpol" command, by design. Nothing here destroys
+state or touches a live system on its own.
