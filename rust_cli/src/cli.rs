@@ -843,15 +843,11 @@ fn cmd_view(
         };
         let page = html::render(&inputs);
         html::write(path, &page)?;
-        writeln!(
-            out,
-            "WROTE html={} frames={} seams={} spec={}",
-            path.display(),
-            records.len(),
-            page.matches("class=\"seam\"").count(),
-            spec_path.map(|p| p.display().to_string()).unwrap_or_else(|| "-".to_string())
-        )
-        .map_err(|e| crate::CliError::io("write", Path::new("<stdout>"), e))?;
+        // The counts come from the same reduction the page was built from, not
+        // from the markup: the page carries two charts, so counting occurrences
+        // in it would report every seam twice.
+        writeln!(out, "WROTE html={} {}", path.display(), html::summary_line(&inputs))
+            .map_err(|e| crate::CliError::io("write", Path::new("<stdout>"), e))?;
         if let Some(json) = json {
             crate::write_file(json, html::to_json(&inputs).as_bytes())?;
         }

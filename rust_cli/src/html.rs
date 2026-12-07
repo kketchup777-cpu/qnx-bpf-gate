@@ -1552,6 +1552,22 @@ pub fn to_json(input: &Inputs) -> String {
     o.finish()
 }
 
+/// One line for the terminal: the counts the page was built from.
+///
+/// Read from [`to_json`], so the figure printed and the figure drawn cannot
+/// disagree. Deliberately flat `key=value` pairs, like the rest of the CLI.
+pub fn summary_line(input: &Inputs) -> String {
+    let json = to_json(input);
+    // The JSON is one flat object of integers plus the axis string, so stripping
+    // the braces and re-punctuating it is exact and needs no second formatter.
+    let body = json.trim_start_matches('{').trim_end_matches('}');
+    body.split(',')
+        .filter(|pair| !pair.contains("axis"))
+        .map(|pair| pair.replace('"', "").replace(':', "="))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Write the page, creating parent directories as `write_file` does.
 pub fn write(path: &Path, html: &str) -> crate::CliResult<()> {
     crate::write_file(path, html.as_bytes())
