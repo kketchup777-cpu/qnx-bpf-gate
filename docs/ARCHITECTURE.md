@@ -35,7 +35,7 @@ A channel connection is not permission to send on either ingress. The gateway ch
 
 `sgsend` parses an input line, encodes the 16-byte `sg_can_frame_t` from `sg_abi.h` and writes it to the named ingress. On the server, a default iofunc open control block points back to one of the two distinct ingress attributes. `sg_qnx_ingress()` maps that attribute to a port. No field in the packed frame can override this result. A valid write replies with a byte count; the decision goes to the telemetry sink rather than back through `write()`.
 
-The host has no QNX descriptor or client type. Its optional JSONL `port` models the opened node for testing; it is **not** an authentication mechanism. A line without it models an unbound sender. Comparing identical frame bytes on different ports tests the policy's use of identity. Testing that a real client cannot obtain the other port's descriptor requires the secure QNX image.
+The host has no QNX descriptor or client type. Its optional JSONL `port` models the opened node for testing; it is **not** an authentication mechanism. A line without it models an unbound sender. Comparing identical frame bytes on different ports tests the policy's use of identity. T4 separately tested whether each producer could open the other port on the secure QNX image; neither could.
 
 ## 5. Gate and VM
 
@@ -69,9 +69,9 @@ JSON lines contain the decision, rule, instructions used, policy hash, generatio
 
 **Manual restart.** The QNX binding mirrors an accepted envelope to `/dev/shmem/sealed-sdv.lkg`. On restart from that file it checks the signature and verifies the image again. A valid restore starts latched with reason 7. A corrupt restore was observed to start with no valid program, still latched. An operator can clear a valid restore and continue under the same policy. This is process restart within a boot, not durable storage across a reboot.
 
-**Supervised restart.** The separate `sg-ham-arm` utility requests a HAM death condition and a restart action. A manually relaunched process proves the recovery path, not that HAM invoked it. HAM-driven restart is pending (T3).
+**Supervised restart.** The separate `sg-ham-arm` utility requests a HAM death condition and a restart action. In T3, a copied development guest ran HAM with the gate's security policy pushed after boot. HAM registered `CONDDEATH` for PID `659478` with a typed restart command and pinned public key. After `SIGKILL`, PID `790550` served all three nodes with the same verified CAN policy (`0x9feab53c`, generation 1), latched with reason 7. No one relaunched the gate or reloaded the policy. After an admin clear, identical frames produced one chassis pass and one infotainment block.
 
-**Confinement.** The custom permission names, per-type grants, and checks in the C binding must agree. The host lint and real SDP policy compiler test distinct parts of this contract. Neither shows an installed policy denying a live client. That test, including refusing the chassis ingress to an infotainment process, is pending (T4).
+**Confinement.** The custom permission names, per-type grants, and checks in the C binding must agree. The host lint and real SDP policy compiler test distinct parts of this contract. T4 tested the live `sg_gate_t` gate on a separate `--secpol=secure` IFS. Under immutable system policy `f7a78efd`, both producers wrote their own node and admin read `info` and `stats`. With identical credentials, all six other role/node opens failed with `EPERM`; counters and policy info did not change. That matrix tests opens, not transferred descriptors or admin mutations. The system policy ID identifies the OS access policy, not the signed CAN program.
 
 ## 7. Reproduction and evidence
 
@@ -82,7 +82,7 @@ JSON lines contain the decision, rule, instructions used, policy hash, generatio
 | `./qnx_build.sh` (T1) | Four `aarch64le` QNX ELFs built using SDP 8.0: `can-gate`, `sgctl`, `sgsend`, `sg-ham-arm`. |
 | QEMU QNX 8.0 application run (T2) | Three nodes attached, policy loaded by `devctl`, per-path decisions, counters and manual restart/clear observed. Not a secure-image test of the new per-port grants. |
 
-The [README evidence table](../README.md#evidence-of-qnx-use) separates host tests from target observations. [CONTRACTS.md](CONTRACTS.md) is the reference for formats, and [COMPLIANCE.md](COMPLIANCE.md) documents the publication limits.
+The [T3 and T4 target evidence](../tests/target/EVIDENCE.md) identifies the guest and observations for each experiment. These two runs do not demonstrate HAM on the enforcing IFS or an authenticated boot chain. The [README evidence table](../README.md#evidence-of-qnx-use) separates host tests from target observations. [CONTRACTS.md](CONTRACTS.md) is the reference for formats, and [COMPLIANCE.md](COMPLIANCE.md) documents the publication limits.
 
 ## 8. Torque Envelope Gate dashboard
 

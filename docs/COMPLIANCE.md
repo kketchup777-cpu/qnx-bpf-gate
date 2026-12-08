@@ -10,9 +10,9 @@ We publish what our gateway decided: frames accepted, blocked or dropped, the ru
 |---|---|
 | Host | The C gateway core and host driver; the Rust authoring and viewer tools; the spec → signed policy → gateway → telemetry flow; unit tests, fault injection and the codelab's host walkthrough. |
 | Licensed QNX SDP 8.0 | `qcc` cross-build of the project's `can-gate`, `sgctl`, `sgsend` and `sg-ham-arm` for `aarch64le`; `secpolcompile` checks policy grammar, not access decisions. |
-| Historical QEMU QNX 8.0 run, previous binary | Three resource-manager paths, signed policy load over `devctl`, different verdicts for identical frames on different ingress paths, a rejected update leaving the previous policy active, and a **manual** restart which re-verified the stored policy and came up latched. That guest did not use an enforcing policy. The current binary refuses startup unless it opens the installed policy and verifies its process type is `sg_gate_t`; it has not demonstrated these operations on the secure image. |
+| Historical QEMU QNX 8.0 run, previous binary | Three resource-manager paths, signed policy load over `devctl`, different verdicts for identical frames on different ingress paths, a rejected update leaving the previous policy active, and a **manual** restart which re-verified the stored policy and came up latched. That guest did not use an enforcing policy. It is not evidence for the current typed access checks. |
 
-Two tests remain open: a restart **driven by HAM** (T3) and a typed client's access being **denied under an installed policy** (T4). Reading an ingress from an open path is not evidence that an unauthorized process cannot use that path. The signed-policy format checks authenticity, not freshness: an older, intact policy signed by the pinned key can still load.
+[T3 and T4](../tests/target/EVIDENCE.md) demonstrated a HAM-driven restart and type-based open denials on separate images. A combined secure-image restart remains unverified. The signed-policy format checks authenticity, not freshness: an older, intact policy signed by the pinned key can still load.
 
 ## Reproduce the checks
 

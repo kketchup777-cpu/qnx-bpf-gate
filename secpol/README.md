@@ -37,11 +37,16 @@ mkqnximage --type=qemu --arch=aarch64le --secpol=secure --policy=merged.pol
 
 See the SDP 8.0 [image options](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/mkqnximage_secpol.html) and [custom permission checks](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_get_permission.html).
 
-## What is verified only on the target
+## Access decisions verified only on the target (T4)
 
-Secure-image enforcement is **pending**. On a booted merged-policy image, verify the gate's type and each client's type, then exercise the allow and deny paths using equivalent DAC credentials so a mode-bit failure cannot masquerade as a successful type check:
+The [target evidence](../tests/target/EVIDENCE.md) records a `--secpol=secure` build and boot, not a learning-mode result. The guest reported immutable system policy `f7a78efd` and gate PID `348179` of type `sg_gate_t`. Trusted image startup launched the clients. Each had EUID 777, EGID 0 and no supplementary groups; every node had mode `0660` and owner/group `0:0`. With those same credentials, only the caller's type distinguished an allowed open from a refused one:
 
-- Each producer can open and write its own ingress. Opening the other ingress for writing must fail with `EPERM`; neither producer may open `ctl` for observation or administration.
-- A descriptor passed across types must not authorize a cross-ingress write or a control operation, including stats. Rejection must leave counters, latch and active policy unchanged.
-- An operator can inspect and load, latch and clear via `sgctl` on `ctl`, but cannot send on either ingress. A read-only control descriptor cannot mutate the gate. Ingress devctls return `ENOTTY`; frame writes on `ctl` return `EACCES`.
-- Confirm that ordinary boot services and both authorized producer paths still work. A failed launch, missing node or DAC denial alone is not evidence of a working confinement policy.
+| Client | chassis (`O_WRONLY`) | infotainment (`O_WRONLY`) | ctl (`O_RDWR`) |
+|---|---|---|---|
+| `sg_chassis_t` | Wrote 16 bytes; frame accepted | `EPERM` | `EPERM` |
+| `sg_infotain_t` | `EPERM` | Wrote 16 bytes; frame blocked | `EPERM` |
+| `sg_admin_t` | `EPERM` | `EPERM` | Opened; `sgctl info` and `stats` succeeded |
+
+The two writes carried identical `0x120` frames. A successful write authorized submission to the gate; the signed CAN policy (`0x9feab53c`) decided the verdict. The six `EPERM` results were failures at `open()`. Before and after those attempts, all reported counters and policy info matched, including one accepted, one blocked, generation 1 and an unlatched gate.
+
+T4 did not test transferred descriptors, read-only control mutations, ingress devctls, writes on `ctl`, or all admin commands. Nor does enforcement authenticate the boot chain or establish production hardening of the base policy. T3's HAM restart used a **different**, copied development guest with policy pushed after boot.

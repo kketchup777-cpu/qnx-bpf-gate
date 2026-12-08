@@ -157,8 +157,7 @@ int main(int argc, char **argv)
     (void)fprintf(stdout,
                   "sg-ham-arm: armed entity=%s pid=%ld\n"
                   "  condition=%s(CONDDEATH) action=%s\n"
-                  "  restart: %s\n"
-                  "  verify:  pidin | grep ham ; hamctrl -i 2>/dev/null\n",
+                  "  restart: %s\n",
                   SG_HAM_ENTITY, (long)pid, SG_HAM_COND_NAME, SG_HAM_ACTION_NAME,
                   cmdline);
 

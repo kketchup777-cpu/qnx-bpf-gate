@@ -21,7 +21,7 @@ The video is assembled from the storyboard at the bottom of this file:
    suite, plus identifiers (priority 63, policy hash, generation, rule index).
 2. **Say what is not shown.** The restart on target was started by hand. The
    HAM-driven restart (T3) and the `secpol` DENY path (T4) are not shown and
-   are named as next steps, not implied.
+   are documented separately in the [target evidence](../tests/target/EVIDENCE.md), not implied by this footage.
 3. **Real output only.** Check each command's exit status and distinguish recorded guest output from commands running on the host.
 4. Captions are burned in (at least 40 px, two lines at most), so the video
    works with the sound off.
@@ -128,7 +128,7 @@ end_card:
   title: "Sealed-SDV: a signed, hot-swappable CAN safety policy for QNX 8.0"
   lines:
     - "Previous revision on QEMU QNX 8.0: three paths, devctl load, port-based verdicts, verify-then-swap, manual restart"
-    - "Not yet shown: restart driven by HAM (T3), secpol DENY path (T4)"
+    - "Not in this recording: HAM restart and six EPERM opens, verified on separate images"
     - "Counts describe our gateway and tests. No OS performance figures."
     - "Apache-2.0 · ./eval.sh runs host checks; SDP checks are skipped without the toolchain"
   repo_url: "github.com/kketchup777-cpu/qnx-bpf-gate"
@@ -256,7 +256,7 @@ scenes:
     narration: >-
       If the gateway is started again, it re-verifies its last known good policy
       and comes back latched, reason seven, until an operator clears it. Here we
-      restarted it by hand. A restart driven by HAM is our next step.
+      restarted it by hand. The separate HAM experiment is documented in the repository.
     commands:
       - run: "cat *-secpol-binding.log"
         expect_exit: 0
@@ -270,7 +270,7 @@ scenes:
     narration: >-
       Who may send and who may load is a QNX security policy. The SDP's own
       secpolcompile accepts it and rejects our earlier, invented grammar.
-      Enforcing it on the target needs the policy in the image, and that is next.
+      Compilation alone does not show an access denial. The separate secure-image experiment checks the actual opens.
     commands:
       - run: "grep -E '^(class|allow sg_(chassis|infotain|admin)_t)' secpol/gate.pol"
         expect_exit: 0

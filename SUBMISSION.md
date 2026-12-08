@@ -3,7 +3,7 @@
 Paste-ready answers for every field of the Devpost form, in form order. All links and
 figures in this file are final (public YouTube demo: 2:42, under the 3:00 judged window).
 
-Host results come from `./eval.sh`. The quoted target output is historical: it comes from a prior gateway revision running on a QEMU image without an enforcing security policy, not the current hardened binary. We do not publish evaluations of QNX-provided software (licence §4.6(i)).
+Host results come from `./eval.sh`. Target results are labeled by run: T2 used an earlier gateway on an open QEMU image; T3 and T4 ran the signed gateway from `497dfaf` on separate QNX 8.0 `aarch64le` images. See the [target evidence](tests/target/EVIDENCE.md). We do not publish evaluations of QNX-provided software (licence §4.6(i)).
 
 ---
 
@@ -58,7 +58,7 @@ and the gateway has no way to tell it from the chassis controller.
 
 We wanted the rule to be data rather than code: small, signed, checked before it
 runs, and replaceable while the gateway keeps deciding traffic. QNX made the
-second half possible, because a resource manager can distinguish the path a client opened without trusting an identifier in the frame. The security policy is intended to restrict which path a client may open; target enforcement has not yet been shown.
+second half possible, because a resource manager can distinguish the path a client opened without trusting an identifier in the frame. In the enforcing guest, the infotainment producer could submit a frame on its own path but could not open the chassis path, even with the same filesystem credentials as the chassis producer.
 
 ### What it does
 
@@ -69,12 +69,12 @@ second half possible, because a resource manager can distinguish the path a clie
 - `/dev/can-gate/ctl`, which accepts `devctl()` commands to load, inspect, latch
   and clear.
 
-Every frame is decided by an eBPF bytecode policy running in our own
+When the gate is active, each valid frame is decided by an eBPF bytecode policy running in our own
 deterministic, non-JIT interpreter. The policy can read which port the frame came
 in on, so identical bytes are allowed from the chassis port and blocked from the
 infotainment port.
 
-A new policy is a ~1 KB `SGSEALv1` envelope. On `devctl(POLICY_LOAD)` it passes
+A new policy arrives in a signed `SGSEALv1` envelope. On `devctl(POLICY_LOAD)` it passes
 three load checks in a staging buffer: Ed25519 signature and SHA-256 hashes, framing and CRC, and a static verifier that refuses loops and proves the longest path fits the instruction budget. Only then is the policy swapped in between two messages. The interpreter separately faults closed at runtime. A rejected load leaves the
 running policy in force. Every accepted policy is also stored as the last known
 good one; after a restart the gate re-verifies it and comes up latched (blocking
@@ -154,9 +154,11 @@ and its self-test deletes a permission to prove it turns red.
   Port 1 (chassis) passes; port 2 (infotainment) is blocked by rule 2,
   `steer_from_chassis`. The host build gives the same verdict, rule, instruction
   count and policy hash for the same inputs.
-- On the target, a rejected policy load (`POLICY_LOAD 522 bytes rc=-1`) left
+- In T2, a rejected policy load (`POLICY_LOAD 522 bytes rc=-1`) left
   generation 1 in force, and a restarted gate came back on the re-verified last
   known good policy, latched with `panic_reason=7`.
+- **T3 — HAM on a copied development guest.** With the security policy pushed after boot, `sg-ham-arm` registered a death condition for PID `659478`. After `SIGKILL`, HAM launched PID `790550` as `sg_gate_t`, with all three nodes and the same signed CAN policy (`0x9feab53c`, generation 1). No manual relaunch or reload. It stayed latched with reason 7 until an admin cleared it; then identical steering frames produced one chassis pass and one infotainment block.
+- **T4 — confinement on a separate secure IFS.** The immutable **system** policy was `f7a78efd`. All three client types ran with EUID 777, EGID 0 and no supplementary groups; all three nodes were `0660`, owned by `0:0`. Both producers wrote 16 bytes to their own ingress; the chassis frame passed and the infotainment frame was blocked. Admin read `info` and `stats`. All six other role/node opens returned `EPERM`, with identical counters and policy info before and after the refused attempts.
 - `secpol/gate.pol` compiles with SDP 8.0's own `secpolcompile`, and the
   previous draft's invented grammar is rejected, as a negative control.
 - `./eval.sh` runs the full adversarial suite with the host CLI and reports whether each case was rejected at the expected layer. It lists skipped checks separately.
@@ -175,12 +177,7 @@ and its self-test deletes a permission to prove it turns red.
 
 ### What's next
 
-- **T3:** an end-to-end restart driven by HAM itself (`sg-ham-arm` arms a death
-  condition and a restart action; the restart we have shown on target was done
-  by hand).
-- **T4:** build `gate.pol` into the IFS with `mkqnximage --secpol` and show the
-  DENY path: an infotainment-typed process refused on the chassis port and on
-  `load`.
+- Extend the secure-image tests to a descriptor passed between types and to administrative mutations. The T4 refusals happened at `open()`, before an unauthorized caller could issue `load`.
 - Capture the codelab's target outputs on QNX and open the codelab PR to
   `qnx/codelabs`; send the small uBPF build fix in `codelab/patches/` upstream.
 - A real CAN transceiver driver behind the ingress ports.
@@ -247,7 +244,7 @@ SDP_IMAGE=qnx-sdp SDP_TAG=8.0 ./qnx_build.sh
 `make -f Makefile.qnx` (`qcc -Vgcc_ntoaarch64le`, `-D_QNX_SOURCE=1`). Without a
 usable SDP it prints `SKIPPED:` with the next steps and exits 0.
 
-**3. Exercise the current binary on an enforcing QEMU QNX 8.0 target (pending target verification).** The gate must open an installed security policy and confirm its own type is `sg_gate_t`, or it refuses to start. A stock open IFS cannot run this sequence. Follow [the security-policy setup](secpol/README.md): merge `secpol/gate.pol` into a reviewed system policy, build and boot the secure image, and grant the launcher `settypeid` for the four roles below. The gateway and clients also need ordinary access to their executables and input files. Do not substitute an untyped root shell for the typed launches.
+**3. Try the two-port check on a provisioned QEMU QNX 8.0 target.** This interactive variant uses a trusted launcher; T4 used trusted image startup rather than giving an SSH login permission to change application types. The gate must open an installed security policy and confirm its own type is `sg_gate_t`, or it refuses to start. A stock open IFS cannot run this sequence. Follow [the security-policy setup](secpol/README.md): merge `secpol/gate.pol` into a reviewed system policy, build and boot the secure image, and use a launcher authorized for `settypeid` for the four roles below. The gateway and clients also need ordinary access to their executables and input files. Do not substitute an untyped root shell for the typed launches.
 
 Prepare `dev.pub` and `steer_guard.sealed` with the host quick start, and copy them and the target binaries into `/tmp/gate` on the guest. Keep the signing seed on the host. In the guest, with no other gate running:
 
@@ -255,7 +252,8 @@ Prepare `dev.pub` and `steer_guard.sealed` with the host quick start, and copy t
 cd /tmp/gate && export PATH="$PWD:$PATH"
 printf '%s\n' '{"cid":288,"dlc":8,"flags":0,"seq":1,"data":"1000060000000000"}' > identical.jsonl
 on -T sg_gate_t     ./can-gate -k /tmp/gate/dev.pub -l /tmp/t.jsonl &
-waitfor /dev/can-gate/ctl || exit 1
+pid=$!
+until on -T sg_admin_t ./sgctl info; do kill -0 "$pid" || exit 1; sleep 1; done
 on -T sg_admin_t    ./sgctl load /tmp/gate/steer_guard.sealed
 on -T sg_admin_t    ./sgctl clear
 on -T sg_chassis_t  ./sgsend chassis      /tmp/gate/identical.jsonl
@@ -278,8 +276,8 @@ Each QNX mechanism below does a job in the safety design:
 | `io_write` handler | same (`sg_qnx_io_write`) | frames enter only through message passing; there is no shared-memory path to the bus |
 | `devctl` with `__DIOT`/`__DIOF`/`__DIOTF` direction bits | same (`sg_qnx_io_devctl`), `c_gateway/include/sg_devctl.h` | `POLICY_LOAD`, `POLICY_INFO`, `PANIC_LATCH`, `LATCH_CLEAR`, `STATS`. A load is verified in a staging buffer and swapped in only on success, between two messages, because there is one dispatch thread. |
 | `SCHED_FIFO` via `SchedSet`, single dispatch thread | same (`dispatch_context_alloc` / `dispatch_block` / `dispatch_handler`) | the decision loop runs at priority 63; no thread pool, so no swap race |
-| QNX Security Policies: types, `allow_attach`, custom class `can_gate`, compiled with `secpolcompile` | `secpol/gate.pol`, binding in `sg_gate_qnx.c` (`secpol_get_permission`, `secpol_check_permission`) | the policy grants `send_chassis` or `send_infotainment` to the respective producer and `observe`, `load`, `latch`, `clear` to the admin. DENY under an enforcing policy is unverified (T4). |
-| High Availability Manager (`ham_connect`, `ham_attach`, `ham_condition(CONDDEATH)`, `ham_action_restart`) | `c_gateway/src/sg_ham_arm.c` (`sg-ham-arm`) | the helper requests a restart on process death. Only a manual restart has demonstrated re-verification and latching; a HAM-driven restart is pending (T3). |
+| QNX Security Policies: types, `allow_attach`, custom class `can_gate`, compiled with `secpolcompile` | `secpol/gate.pol`, binding in `sg_gate_qnx.c` (`secpol_get_permission`, `secpol_check_permission`) | the policy grants `send_chassis` or `send_infotainment` to the respective producer and `observe`, `load`, `latch`, `clear` to the admin. T4 recorded six unauthorized opens returning `EPERM`, plus both authorized ingress writes and admin reads. |
+| High Availability Manager (`ham_connect`, `ham_attach`, `ham_condition(CONDDEATH)`, `ham_action_restart`) | `c_gateway/src/sg_ham_arm.c` (`sg-ham-arm`) | after the registered process died in T3, HAM restarted it with its pinned key; the new gate restored the same CAN policy and waited for admin clear. |
 | `/dev/shmem` | `sg_gate_qnx.c` (`sg_qnx_lkg_store`) | the last known good policy survives a restart of the gate |
 | QNX SDP 8.0 toolchain (`qcc`, `secpolcompile`, `mkqnximage`) | `qnx_build.sh`, `Makefile.qnx`, `tests/host/secpol_compile.sh` | cross-build to `aarch64le`, policy compilation, target image |
 
@@ -287,8 +285,7 @@ The host side, `rust_cli/` (`sealed-gate-cli`), produces the signed policies tha
 `devctl(POLICY_LOAD)` accepts and renders the telemetry the gate writes on the
 target.
 
-Evidence status for each row (verified on target, verified on host, or pending)
-is the "Evidence of QNX Use" table in `README.md`.
+The [README evidence table](README.md#evidence-of-qnx-use) separates target observations from host checks.
 
 ---
 
@@ -298,15 +295,13 @@ The QNX licence does not allow publishing performance or functional evaluations
 of QNX-provided software without written approval. This submission publishes
 none. There are no timing figures, no rate or boot measurements and no
 comparisons with other operating systems anywhere in the repository, this text
-or the video. Our results count our gateway's decisions and our own tests. `./eval.sh` runs the host checks, including `verify_claims.py` and `tests/host/audit_4_6_i.sh`; the target records come from a separate QEMU run.
+or the video. Our results count our gateway's decisions and our own tests. `./eval.sh` runs the host checks, including `verify_claims.py` and `tests/host/audit_4_6_i.sh`; the target records come from separate QEMU runs.
 Details: `docs/COMPLIANCE.md`, `docs/COMPLIANCE_4_6_I.md`.
 
 ## Limitations, stated plainly
 
-- **Not yet shown on target:** an end-to-end restart driven by HAM (T3), and the
-  `secpol` DENY path (T4). The first needs HAM armed in the guest; the second needs an enforcing policy in the image. The earlier target run predates the fail-closed startup and per-port grants. Neither those logs nor compiling `gate.pol` tests the current binary on an enforcing image.
-- The restart shown on target was started by hand; HAM arming is implemented but
-  we do not claim a HAM-driven restart.
+- T3 shows one process-death recovery, not recovery after a guest reboot. T3 and T4 used different images. A combined test stopped before HAM registration: the admin client could not open the signed file it needed to prepare recovery state. No combined restart is claimed.
+- T4 shows typed access to the three nodes, not security of the boot chain, a production-hardened system policy, descriptor-transfer enforcement, or all admin operations.
 - The tutorial's target examples are unverified, not transcripts from the main gateway's QEMU run.
 - The main gateway does not enforce a monotonic policy version. A damaged envelope or a signature copied from another policy is rejected; an older intact policy signed by the pinned key can still load.
 - There is no real CAN transceiver driver, no CAN FD and no AUTOSAR integration;

@@ -22,11 +22,11 @@ bytes passed on chassis (rule 0) and were blocked on infotainment (rule 2). A re
 a manual process restart, the gate re-verified the last known good policy and
 started latched. A corrupt stored policy left it latched with no valid program.
 
-**Still pending, and not claimed:** an automatic restart initiated by QNX HAM (T3),
-and a run of the hardened gateway with typed clients under an enforcing policy,
-including cross-port and administrative denials (T4). A manual restart is not a HAM
-test; compiling `secpol/gate.pol` is not an enforcement test.
-See [Evidence of QNX use](#evidence-of-qnx-use).
+**Verified on target with the hardened gateway (`497dfaf`), on two separate images:**
+- **T3 — copied development guest:** after the gate was killed, HAM started a new process with the same signed CAN policy. It stayed latched until an admin cleared it; then identical steering frames passed on chassis and were blocked on infotainment.
+- **T4 — enforcing secure IFS:** with identical filesystem credentials, each producer could write only to its own ingress, and admin could inspect the control node. All six forbidden node opens returned `EPERM`; counters and policy info were unchanged.
+
+**Still pending, and not claimed:** HAM recovery on an enforcing secure IFS. A follow-up image passed the access matrix, but `sgctl load` could not open its signed input file. The run stopped before HAM registration. See the [target evidence and log digests](tests/target/EVIDENCE.md).
 
 ## Quick start (macOS or Linux)
 
@@ -94,8 +94,8 @@ there is no anti-rollback guarantee for an older, correctly signed envelope.
 |---|---|
 | Resource manager (`resmgr_attach`, `io_write`, `devctl`) | Two ingress nodes bind identity; a separate control node accepts policy and latch commands. |
 | `SCHED_FIFO` | The gateway configures its single dispatch thread at priority 63. Policy swaps and frame decisions use that thread. |
-| `secpol` and custom class `can_gate` | The policy grants `send_chassis` to the chassis type and `send_infotainment` to the infotainment type. Only the admin type gets `observe`, `load`, `latch`, `clear`. Enforcing-image tests remain pending. |
-| High Availability Manager (HAM) | `sg-ham-arm` requests supervision from outside the gateway. Manual restart recovery is demonstrated; a HAM-driven restart is not. |
+| `secpol` and custom class `can_gate` | The policy grants `send_chassis` to the chassis type and `send_infotainment` to the infotainment type. Only the admin type gets `observe`, `load`, `latch`, `clear`. T4 checked which nodes each role could open; it did not exercise admin mutations. |
+| High Availability Manager (HAM) | `sg-ham-arm` requests supervision from outside the gateway. T3 recorded HAM relaunching the gate after `SIGKILL`, without a manual relaunch or policy reload. |
 | Message passing | A writer submits frames without sharing gateway memory; a controller uses `devctl` to read counters or update policy. |
 
 ## Repository map
@@ -142,9 +142,7 @@ rendering telemetry as self-contained HTML. Running them does not boot QNX.
 
 ## Evidence of QNX use
 
-The **QNX target** rows record the earlier build on an open image. They are not
-runs of the current hardened binary. The **host** rows can be rerun without
-serving any requests on QNX.
+The first five target rows describe T2, an earlier build on an open image. T3 and T4 used the signed gateway from `497dfaf`, not the `cg-ctl` tutorial. The host checks do not boot any of these images.
 
 | Evidence | Where to look | What was observed |
 |---|---|---|
@@ -153,15 +151,17 @@ serving any requests on QNX.
 | QNX target: four-rule `steer_guard_v1.spec` | `sgctl stats` | The recorded run reported `accepted=232 blocked=56 dropped=0`. `sgsend` sends only parseable frames; its skipped input lines are not drops at the target gate. |
 | QNX target: hot-load failure | `sg_gate_load_policy`; `sgctl info` | Rejected load, generation unchanged, previous policy still deciding frames. |
 | QNX target: manual restart | `sg_gate_boot_from_lkg`; `sgctl info` and `clear` | Valid stored policy re-verified, latched for restart; clear resumed operation. Corrupt store: no valid policy. |
+| T3: HAM, copied development guest with policy pushed after boot | [Target evidence](tests/target/EVIDENCE.md): `sg-ham-arm`, `sgctl info`, telemetry | `CONDDEATH` registered for PID `659478`; after `SIGKILL`, HAM started PID `790550`. All three nodes returned with CAN policy `0x9feab53c`, generation 1, `panic_reason=7`. After admin clear: 1 accepted, 1 blocked. |
+| T4: access control, enforcing secure IFS | [Target evidence](tests/target/EVIDENCE.md): secure build, live type and node-open matrix | Immutable system policy `f7a78efd`; gate type `sg_gate_t`. Both producers wrote 16 bytes to their own node; admin read `info`/`stats`. Both cross-ingress opens, both producer opens of `ctl` and both admin ingress opens failed with `EPERM`. |
 | Host: safety core and instruction budget | `make selftest`, `./eval.sh`, `sabotage.py` | Cryptographic vectors, verifier rejection, counter conservation and fail-safe behavior. `sgate sim --summary` reports `maxpath` and `budget`. |
 | Licensed host tools: permission binding and HAM helper | `tests/host/lint_secpol_class.sh`, `tests/host/secpol_compile.sh`, `./qnx_build.sh` | Permission names match the driver; the real SDP compiler accepts the policy; the tools cross-build. These checks do not exercise a secure IFS or a HAM restart. |
 
 [Submission details](SUBMISSION.md) quote the target output. The licensed image
-and binaries, raw target logs and SSH keys are not distributed.
+and binaries, unredacted guest logs and SSH keys are not distributed.
 
 ### Run the two-port check on a provisioned QNX target
 
-This is a **test procedure for the hardened build**, not a recorded result.
+This optional interactive check is not the T4 transcript: T4 launched roles from trusted image startup, not from a privileged SSH login.
 Prerequisites:
 
 - A licensed SDP 8.0 Docker image (`qcc`, `mkqnximage`, security policy support).
@@ -178,8 +178,7 @@ Prerequisites:
 - An SSH login authorized for those typed launches. The commands assume sshd
   is forwarded to `127.0.0.1:2222`, `root` is the configured launcher, and
   `GUEST_KEY` names the host-side private SSH key whose public key was installed
-  in the image. Verify the SSH host key before transfer. Install GNU `timeout`
-  (`gtimeout` with Homebrew coreutils) to bound a session waiting for an IPC reply.
+  in the image. Verify and record the SSH host key before transfer. The host commands use Perl to bound each SSH invocation; do not add login type transitions to an image just to run this example.
 
 From the repo root, in **one host Bash session**, prepare the policy and a single
 in-range frame. The SSH identity is separate from the policy authoring key;
@@ -202,18 +201,19 @@ same bytes on both ingress paths. No `port` field is provided by either client.
 
 ```bash
 (
-  set -eu
-  TIMEOUT=$(command -v timeout || command -v gtimeout)
-  GUEST=root@127.0.0.1
-  OPTS=(-i "${GUEST_KEY:?set GUEST_KEY to the authorized SSH key path}" -o IdentitiesOnly=yes)
-  "$TIMEOUT" 60 ssh -p 2222 "${OPTS[@]}" "$GUEST" 'mkdir -p /tmp/gate'
-  "$TIMEOUT" 60 scp -P 2222 "${OPTS[@]}" staging/bin/{can-gate,sgctl,sgsend} \
-    "$WORK/dev.pub" "$WORK/steer_guard.sealed" "$WORK/identical.jsonl" "$GUEST:/tmp/gate/"
-  "$TIMEOUT" 60 ssh -p 2222 "${OPTS[@]}" "$GUEST" 'set -e
+  set -euo pipefail
+  guest() {
+    perl -e 'alarm 20; exec @ARGV' -- ssh -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+      -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -p 2222 \
+      -i "${GUEST_KEY:?set GUEST_KEY to the authorized SSH key path}" root@127.0.0.1 "$@"
+  }
+  COPYFILE_DISABLE=1 tar -cf - -C staging/bin can-gate sgctl sgsend \
+    -C "$WORK" dev.pub steer_guard.sealed identical.jsonl | guest 'mkdir -p /tmp/gate && cd /tmp/gate && tar -xf -'
+  guest 'set -e
     cd /tmp/gate
     on -T sg_gate_t /tmp/gate/can-gate -k /tmp/gate/dev.pub -l /tmp/gate/telemetry.jsonl </dev/null >gate.log 2>&1 &
     pid=$!
-    until test -e /dev/can-gate/in/infotainment; do kill -0 "$pid"; sleep 1; done
+    until on -T sg_admin_t /tmp/gate/sgctl info; do kill -0 "$pid"; sleep 1; done
     on -T sg_admin_t /tmp/gate/sgctl load /tmp/gate/steer_guard.sealed
     on -T sg_admin_t /tmp/gate/sgctl clear
     on -T sg_chassis_t /tmp/gate/sgsend chassis /tmp/gate/identical.jsonl
@@ -224,9 +224,7 @@ same bytes on both ingress paths. No `port` field is provided by either client.
 ```
 
 For a fresh gate, the expected result is one accepted and one blocked frame.
-That positive-path check alone would not prove isolation: the enforcing image
-must also refuse a chassis-node open and a policy load by `sg_infotain_t`.
-These are acceptance criteria, not results from the earlier open image.
+Those verdicts alone do not show isolation. In T4, a typed probe also tried to open the other roles’ nodes with the same EUID, EGID and groups as an authorized caller. Refusal occurred at `open()`, before any unauthorized write or `devctl`. T4 did not test passed descriptors, control mutations or authenticated boot.
 
 ## Compliance and scope
 

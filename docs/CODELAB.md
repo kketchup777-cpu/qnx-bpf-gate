@@ -15,7 +15,7 @@ feedback_link: https://github.com/qnx/codelabs/issues
 ## Overview
 Duration: 3:00
 
-> **Verification status — tutorial draft, upstream PR not yet opened.** `codelab/test.sh` checks the host walkthrough, not the tutorial's QNX resource manager or `cg-*` binaries. The QNX examples below are instructions and expected observations, **not captured target output**. In particular, neither the HAM restart nor the security-policy refusals have been demonstrated on the target. The main project's target run uses a different gateway and is not a test of this tutorial.
+> **Verification status — tutorial draft, upstream PR not yet opened.** `codelab/test.sh` checks the host walkthrough, not the tutorial's QNX resource manager or `cg-*` binaries. The QNX examples below are instructions and expected observations, **not captured target output**. The HAM and security-policy exercises have not been observed with the tutorial binaries.
 
 A vehicle gateway decides which CAN frames get through. Its rules change more often than its code does: a new
 steering limit, a new ID to block, or an attack seen last week. On most systems a rule change means a rebuild, a
@@ -43,7 +43,7 @@ The steps you'll go through:
 
 > aside positive
 >
-> **Two different interfaces.** Here `cg-ctl` stages and commits unsigned `.cgb` bundles using upstream uBPF. The main project's `sgctl` loads signed `SGSEALv1` policies into its own interpreter. The tools, bundles and policies are not interchangeable. Run only one gateway at a time: both attach `/dev/can-gate`.
+> **Signed gateway evidence, not a `cg-ctl` result.** Here `cg-ctl` stages and commits unsigned `.cgb` bundles using upstream uBPF. The main project's `sgctl` loads signed `SGSEALv1` policies into its own interpreter. In T3, HAM restarted that signed gateway on a copied development guest; it restored the same CAN policy and stayed latched until admin clear. In T4, on a separate enforcing IFS, both producers wrote their own ingress, admin read the control node, and all six forbidden opens returned `EPERM`. The [target evidence](../tests/target/EVIDENCE.md) describes those two runs. Neither exercised this tutorial. The tools and bundles are not interchangeable; run only one gateway at a time because both attach `/dev/can-gate`.
 
 ### What you'll learn
 
@@ -1274,16 +1274,19 @@ You should see `can-gate`, `cg-ctl` and `cg-send`. (`cg-ham-arm` gets its own ta
 ## Run the gate and reload it live
 Duration: 10:00
 
-Copy the programs and bundles to the target's `/tmp`. The command below assumes QEMU user networking with SSH
-forwarded to port 2222. Use whatever address and port your image uses:
+From the host project directory, copy the programs and bundles to `/tmp` on a disposable tutorial guest. This example assumes a verified SSH host key, an authorized key for the guest login, and loopback forwarding on port 2222. Keep `tutorial_guest` in the same host Bash session for the HAM step:
 
 ```bash
-scp -P 2222 build/x86_64/can-gate build/x86_64/cg-ctl build/x86_64/cg-send \
-    build/shape_only.cgb build/steer_guard.cgb build/tampered.cgb root@localhost:/tmp/
-ssh -p 2222 root@localhost
+tutorial_guest() {
+  perl -e 'alarm 20; exec @ARGV' -- ssh -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+    -o StrictHostKeyChecking=yes -o BatchMode=yes -p 2222 root@127.0.0.1 "$@"
+}
+set -o pipefail
+COPYFILE_DISABLE=1 tar -cf - -C "$PWD/build/x86_64" can-gate cg-ctl cg-send \
+    -C "$PWD/build" shape_only.cgb steer_guard.cgb tampered.cgb | tutorial_guest 'cd /tmp && tar -xf -'
 ```
 
-On the target, as root, start the gate. The text blocks in this step describe expected results, not a recorded session. `PID` stands for the process ID you see locally.
+At the target console, as root, start the gate. The text blocks in this step describe expected results, not a recorded session. `PID` stands for the process ID you see locally.
 
 ```bash
 cd /tmp && export PATH=/tmp:$PATH
@@ -1415,7 +1418,7 @@ Save the program as `tools/cg-ham-arm.c`, build it and copy it over:
 
 ```bash
 make ARCH=x86_64 ham
-scp -P 2222 build/x86_64/cg-ham-arm root@localhost:/tmp/
+COPYFILE_DISABLE=1 tar -cf - -C build/x86_64 cg-ham-arm | tutorial_guest 'cd /tmp && tar -xf -'
 ```
 
 On the target, hand HAM the running gate's PID and the exact command to restart it with:
