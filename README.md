@@ -32,10 +32,14 @@ policy, and reports per-frame telemetry. Verified on target:
   is refused;
 - 232 of 400 generated frames accepted, 56 blocked, identical to the host run.
 
+`secpol/gate.pol` additionally compiles with SDP 8.0's own `secpolcompile`
+(`eval.sh` → `secpol:compiles`). That is a grammar result: whether `procnto`
+*enforces* the policy at run time still needs the policy inside the IFS.
+
 Still pending, and not claimed: an end-to-end `ham` restart driven by `ham`, and
-the `secpol` DENY path (both need the policy compiled into the IFS — see
-[Evidence of QNX Use](#evidence-of-qnx-use)). Every published number is a
-functional pass/fail count of our own gateway. See `docs/COMPLIANCE.md`
+the `secpol` DENY path. Every published number is a functional pass/fail count of
+our own gateway. See [Evidence of QNX Use](#evidence-of-qnx-use) and
+`docs/COMPLIANCE.md`.
 
 ---
 
@@ -90,7 +94,7 @@ a CRC error masking a verifier bug means the verifier is untested.
 |---|---|---|
 | `resmgr_attach` / `io_write` / `devctl` | `c_gateway/src/sg_gate_qnx.c` | one auditable entry point; no shared-memory backdoor |
 | `SCHED_FIFO` prio 63 dispatch thread | same | a flooding client cannot starve the decision loop |
-| `secpol` | `secpol/gate.pol` | the untrusted client type can do exactly one thing: open `/dev/can-gate` and write |
+| `secpol` types, `allow_attach`, custom class `can_gate` | `secpol/gate.pol` | only a process the policy names may attach the gate's paths, and the untrusted client type holds `send` and nothing else — no `observe`, no `load`, no `latch`, no `clear` [C11, T4] |
 | `ham` | same | a killed gateway restarts **and comes up latched**, not fail-open |
 | Message passing (`io_write` reply, `devctl`) | same | host UI needs no shared memory |
 | Microkernel isolation | whole design | safety logic is OS-free (`sg_gate.c` has zero OS includes), so the same code is tested on the host |
@@ -106,13 +110,14 @@ c_gateway/include/      frozen ABI + contracts shared with the Rust tool
 c_gateway/src/          the gateway: crypto, VM, state machine, QNX + POSIX drivers
 c_gateway/tests/        C unit + conformance suites
 c_gateway/qnx_stub/     host-only syntax shims (never used in a QNX build)
-rust_cli/               sealed-gate-cli — keys, spec compiler, SBOM, attacks, view
+rust_cli/               sealed-gate-cli — keys, spec compiler, SBOM, attacks, view, --html
 dbc/                    synthetic DBC + two reference policy specs
 secpol/                 QNX security policy + install instructions
 docs/                   ARCHITECTURE, CONTRACTS, COMPLIANCE, AI_DISCLOSURE
 eval.sh                 the frozen verification gate
 sabotage.py             adversarial fault-injection cases (every layer)
 verify_claims.py        §4.6(i) language + metric-provenance gate
+tests/host/             host-only text checks: §4.6(i) audit, secpol class lint
 qnx_build.sh            SDP 8.0 cross-build (skips cleanly without Docker)
 ```
 
@@ -148,7 +153,9 @@ and its actual verification status.
 | Fuel bound proven, not faulted on | `sg_program_verify` (C8) | **verified on host + target** (unit + sabotage pair; `maxpath` in telemetry) |
 | Restart re-verifies the last known good policy and comes up latched | `sg_gate_boot_from_lkg` (C9) | **verified on target**: `panic_reason=7`, epoch 1→2, CLEAR resumes; corrupt LKG refused |
 | Out-of-process `ham` restart arming | `c_gateway/src/sg_ham_arm.c` | **arming verified on target**; end-to-end restart is T4 |
-| `secpol` five-permission class enforced | `sg_gate_qnx.c` `SG_PERM_*` + `secpol/gate.pol` | **binding verified on target**; DENY path needs the policy in the IFS (T4) |
+| `secpol` five-permission class enforced | `sg_gate_qnx.c` `SG_PERM_*` + `secpol/gate.pol` | **binding verified on target**; class names compared against the driver by eval; DENY path needs the policy in the IFS (T4) |
+| `secpol` grammar | `secpol/gate.pol` | **verified on host**: SDP 8.0 `secpolcompile` accepts it, and rejects the previous invented grammar (`eval.sh` → `secpol:compiles`, `tests/host/secpol_compile.sh`) |
+| Torque Envelope Gate dashboard (one self-contained HTML file) | `rust_cli/src/html.rs` · `view --html` | **verified on host** (golden structure test + §4.6(i) audit over the generated page) |
 | eBPF interpreter, verifier, loader | `c_gateway/src/sg_vm.c` | **verified on host** (unit + sabotage suites) |
 | Ed25519 / SHA-256 policy provenance | `c_gateway/src/sg_ed25519.c`, `sg_sign.c` | **verified on host** (RFC 8032 + FIPS vectors) |
 | Fail-safe latch, counter integrity | `c_gateway/src/sg_gate.c` | **verified on host** (sabotage gate cases) |
@@ -160,7 +167,13 @@ committed (`.gitignore` covers all four).
 Reproduce the target run:
 
 ```bash
-# 1. cross-compile (needs the licensed qnx-sdp:8.0 image; SKIPs cleanly without it)
+# 0. prerequisites (see secpol/README.md §1 for the learning-then-secure workflow)
+#    - Docker Desktop running with linux/amd64 emulation
+#    - docker login gitlab.com   (the SDP image is credentialed; anonymous pull = 403)
+#    - QNX SDP 8.0 in the container, so /opt/qnx800/qnxsdp-env.sh exists
+#      (manual + licensed; never faked — the build SKIPs cleanly without it)
+
+# 1. cross-compile
 ./qnx_build.sh                          # BUILD OK: staging/bin/can-gate (aarch64le, QNX 8.0)
 
 # 2. build and boot a QEMU aarch64le image, then copy the binaries in

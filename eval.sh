@@ -111,11 +111,9 @@ check_that "c:libsgate-exists" "test -f $BUILD/libsgate.a"
 # QNX-only source must at least parse as C99 on this host (no SDP needed).
 check_that "c:qnx-source-parses" "make -s qnx-static 2>&1"
 
-# C11: the secpol capability set is a REAL comparison, not a skip. A policy that
-# grants a permission nothing checks, or code that demands one the policy never
-# grants, are both silent failures on a target.
-check_that "qnx:secpol-class-matches-driver" \
-  "python3 tests/host/check_secpol_class.py"
+# C11: the secpol capability set is a REAL comparison, not a skip. One lint owns
+# this join (tests/host/lint_secpol_class.sh, section 7b) so the two halves of
+# the merge cannot disagree about which check is authoritative.
 
 # C12 / §4.6(i): the audit must find ZERO violations over every tracked text
 # file, and its own adversarial self-test must pass (proving the audit still
@@ -249,6 +247,39 @@ if [ -x "$CLI" ]; then
        --frames $E2E/frames.jsonl --telemetry $E2E/telemetry_lock.jsonl \
        --summary > $E2E/sim_lock.out 2>&1"
 
+  # -------------------------------------------------------------------------
+  # C10: the dashboard. `view --html` must produce one self-contained file that
+  # passes the 4.6(i) audit, and the renderer's structure must match the
+  # telemetry it was given.
+  # -------------------------------------------------------------------------
+  DASH="$E2E/dash"
+  mkdir -p "$DASH"
+  check_that "dash:render" \
+    "'$CLI' view --telemetry fixtures/dashboard/golden-telemetry.jsonl \
+       --html $DASH/dashboard.html --spec dbc/policies/steer_guard.spec \
+       --evidence 'RESULT pass=48 fail=0 (eval.sh --quick)'"
+  check_that "dash:one-file" "test -s $DASH/dashboard.html"
+  check_that "dash:no-external-assets" \
+    "! grep -qiE '<script|<link|src=|\.css\"|https?://' $DASH/dashboard.html"
+  check_that "dash:axis-is-sequence" \
+    "grep -q 'frames (sequence)' $DASH/dashboard.html"
+  check_that "dash:audit-4-6-i" "tests/host/audit_4_6_i.sh $DASH/dashboard.html"
+  check_that "dash:golden-structure" \
+    "grep -q 'data-seams=\"2\"' $DASH/dashboard.html && \
+     grep -q 'data-rail-stops=\"9\"' $DASH/dashboard.html && \
+     grep -q 'data-drop' $DASH/dashboard.html"
+  check_that "dash:empty-file-state" \
+    ": > $DASH/empty.jsonl && '$CLI' view --telemetry $DASH/empty.jsonl \
+       --html $DASH/empty.html && grep -q 'nothing to plot' $DASH/empty.html"
+  # The same renderer, on the telemetry the C gateway produced a few checks
+  # above: the picture must survive real `sgate sim` output, not only the
+  # hand-built golden fixture.
+  check_that "dash:renders-gateway-telemetry" \
+    "'$CLI' view --telemetry $E2E/telemetry.jsonl --html $DASH/live.html \
+       --spec dbc/policies/steer_guard.spec && \
+     tests/host/audit_4_6_i.sh $DASH/live.html && \
+     grep -q 'frames (sequence)' $DASH/live.html"
+
   # SBOM + manifest, and their hashes must be stable across runs.
   check_that "e2e:sbom-generate" \
     "'$CLI' sbom --out $E2E/cyclonedx.json --manifest $E2E/manifest.json"
@@ -264,8 +295,10 @@ else
            attack-generate c-gateway-consumes-rust-frame sim-summary-present \
            telemetry-not-empty view-report report-has-counts \
            deterministic-rerun deterministic-summary gate-not-stuck-closed \
-           hot-swap-changes-behaviour sbom-generate sbom-cyclonedx-shape \
-           sbom-deterministic; do
+           hot-swap-changes-behaviour dash-render dash-one-file \
+           dash-no-external-assets dash-axis-is-sequence dash-audit-4-6-i \
+           dash-golden-structure dash-empty-file-state \
+           sbom-generate sbom-cyclonedx-shape sbom-deterministic; do
     skip "e2e:$n" "Rust CLI unavailable"
   done
 fi
@@ -370,6 +403,74 @@ fi
 section "7. claims / compliance verification"
 # ---------------------------------------------------------------------------
 check_that "claims:no-os-benchmark-language" "python3 verify_claims.py --repo ."
+
+# ---------------------------------------------------------------------------
+section "7b. secpol (plan item C11): host-checkable half only"
+# ---------------------------------------------------------------------------
+# The grammar needs secpolcompile, i.e. an SDP, i.e. target test T4. What a host
+# can check is the one join between the policy and the C binding: the permission
+# names in `class can_gate` must equal the names sg_gate_qnx.c looks up.
+check_that "secpol:class-matches-binding" "tests/host/lint_secpol_class.sh -q"
+check_that "secpol:lint-self-test" "tests/host/lint_secpol_class.test.sh"
+check_that "secpol:policy-cites-grammar-docs" \
+  "grep -q 'secpol_language.html' secpol/gate.pol && \
+   grep -q 'abilities_reference.html' secpol/gate.pol && \
+   grep -q 'secpol_check_permission.html' secpol/gate.pol"
+# Statement lines only: the file explains the old defect in its comments, and a
+# comment that names a construct is not a use of it.
+check_that "secpol:no-invented-grammar" \
+  "! grep -vE '^\s*#' secpol/gate.pol | grep -qE '^\s*(policy|procmgr)\s*\{|\bdeny\b' "
+check_that "secpol:documented-constructs" \
+  "grep -q '^type sg_gate_t;' secpol/gate.pol && \
+   grep -q 'allow sg_gate_t self:ability' secpol/gate.pol && \
+   grep -q '^allow_attach sg_gate_t /dev/can-gate/ctl;' secpol/gate.pol && \
+   grep -qE '^class can_gate \{' secpol/gate.pol"
+check_that "secpol:readme-names-what-target-verifies" \
+  "grep -q 'verified only on the target' secpol/README.md && \
+   grep -q 'secpolcompile' secpol/README.md"
+
+# ---------------------------------------------------------------------------
+section "7c. secpol compiles with the real SDP 8.0 compiler (optional)"
+# ---------------------------------------------------------------------------
+# The policy language cannot be validated by reading it, so this runs the actual
+# secpolcompile from the local SDP image — and requires that its negative control
+# (the previous revision's invented grammar) is rejected, because a compiler that
+# never fails would make the positive result meaningless.
+#
+# SKIP when docker, the daemon or the image is absent: the image is local only,
+# never pulled. A skip is printed, never counted as a pass, so a machine without
+# the SDP cannot be confused with a verified policy.
+#
+# The grammar check is the whole claim here. Enforcement is still target test T4.
+secpol_compile_status() {
+  if tests/host/secpol_compile.sh -q >"$LOGDIR/secpol_compiles.log" 2>&1; then
+    printf 'PASS\n'
+  else
+    local rc=$?
+    if [ "$rc" = 3 ]; then
+      printf 'SKIP %s\n' "$(sed -n 's/^SKIPPED secpol:compiles - //p' "$LOGDIR/secpol_compiles.log" | head -1)"
+    else
+      printf 'FAIL %s\n' "$rc"
+    fi
+  fi
+}
+SECPOL_RESULT=$(secpol_compile_status)
+case "$SECPOL_RESULT" in
+  PASS)
+    printf 'PASS  %s\n' "secpol:compiles"
+    PASS=$((PASS + 1))
+    ;;
+  SKIP\ *)
+    skip "secpol:compiles" "${SECPOL_RESULT#SKIP }"
+    ;;
+  *)
+    printf 'FAIL  %s   (log: %s)\n' "secpol:compiles" "$LOGDIR/secpol_compiles.log"
+    tail -n 20 "$LOGDIR/secpol_compiles.log" | sed 's/^/        /'
+    FAIL=$((FAIL + 1))
+    FAILED_NAMES+=("secpol:compiles")
+    ;;
+esac
+check_that "secpol:compile-gate-self-test" "tests/host/secpol_compile.test.sh"
 check_that "claims:license-present" "test -f LICENSE"
 check_that "claims:compliance-doc" "test -f docs/COMPLIANCE.md"
 check_that "claims:readme-has-qnx-evidence" \
