@@ -411,9 +411,14 @@ void sg_gate_latch(sg_gate_t *g, uint32_t reason)
     }
     g->latched = 1;
     g->panic_reason = reason;
-    /* No policy may run while latched. Counters other than panics are left
-     * alone: sg_gate_latch() reports a state change, it does not evaluate. */
-    g->program_valid = 0;
+    /* A latch PAUSES a verified program; it must not destroy it. sg_gate_eval()
+     * already refuses to run anything while `latched` is set, so clearing
+     * program_valid here is redundant *and* destructive: it meant an operator
+     * could CLEAR the latch and still have no policy to run, with no way back
+     * short of a reload. T2 hit exactly that on the target.
+     *
+     * Counters other than panics are left alone: sg_gate_latch() reports a
+     * state change, it does not evaluate. */
 }
 
 int sg_gate_latch_clear(sg_gate_t *g, uint64_t token)
@@ -423,10 +428,20 @@ int sg_gate_latch_clear(sg_gate_t *g, uint64_t token)
     }
     g->latched = 0;
     g->panic_reason = (uint32_t)SG_PANIC_NONE;
-    /* Clearing the latch releases the *state*, it does not restore traffic:
-     * the previously installed program stays inactive until an operator loads
-     * a fresh sealed policy. */
-    g->program_valid = 0;
+
+    /* C6: "sg_gate_latch_clear re-enables a still-valid program." The program is
+     * only ever set to valid by a fully verified, signature-checked load, so if
+     * it is still valid it is still the operator's intended policy and clearing
+     * the latch must let it run again.
+     *
+     * This used to force program_valid = 0, which meant an operator could clear
+     * the latch and still have NO traffic decided -- the fail-safe would hold
+     * forever with no way back short of a reload, and sgctl info would report a
+     * zero policy hash while generation claimed a load had happened. T2 caught
+     * exactly that on the target.
+     *
+     * If there is no valid program (a rejected load, or a corrupt LKG on
+     * restart), program_valid is already 0 and the gate stays shut: correct. */
     return 0;
 }
 

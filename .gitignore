@@ -27,6 +27,10 @@ staging/
 keys/
 output/
 ifs.bin
+# T2 target work area: ssh keys and generated QNX images (licensed material)
+target-work/
+*.pub
+id_ed25519*
 
 .eval-logs
 

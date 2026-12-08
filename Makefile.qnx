@@ -71,17 +71,13 @@ LIB_SRCS := \
 	$(SRC)/sg_io_posix.c \
 	$(SRC)/sg_gate_qnx.c
 
-# Entry point. slice C's sg_main.c is the host CLI; on the target it is a valid
-# main() too, so it is used when it exists in the tree. Otherwise the QNX binding
-# supplies its own main() (SG_QNX_PROVIDE_MAIN in sg_gate_qnx.c), so `can-gate`
-# always links exactly one entry point and never zero.
-ifneq ($(wildcard $(SRC)/sg_main.c),)
-MAIN_SRCS    := $(SRC)/sg_main.c
-MAIN_DEFINES :=
-else
+# Entry point: the QNX resource manager, ALWAYS. sg_main.c is the host `sgate`
+# CLI and only ever belongs in a *host* binary -- picking it because it happened
+# to exist in the tree made `can-gate` a CLI on the target, which T2 caught
+# immediately ("sgate: unknown subcommand -k"). The QNX driver supplies main()
+# behind SG_QNX_PROVIDE_MAIN, so exactly one entry point is linked.
 MAIN_SRCS    := $(SRC)/sg_gate_qnx.c
 MAIN_DEFINES := -DSG_QNX_PROVIDE_MAIN=1
-endif
 
 LIB_OBJS := $(LIB_SRCS:$(SRC)/%.c=$(OBJ)/%.o)
 MAIN_OBJS := $(MAIN_SRCS:$(SRC)/%.c=$(OBJ)/%.o)

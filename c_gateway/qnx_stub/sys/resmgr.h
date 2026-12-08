@@ -32,10 +32,20 @@
 #define _RESMGR_IO_NFUNCS 22
 
 /* Returned by iofunc_*_default() when the dcmd/iofunc message is not theirs. */
-#define _RESMGR_DEFAULT (-100)
 
 /* Returned by an io handler that already replied (MsgReply + this return). */
-#define _RESMGR_NOREPLY 0
+/* VERIFIED against the real <sys/resmgr.h> at T2. The stub previously defined
+ * _RESMGR_NOREPLY as 0 (i.e. "success"), which is why a handler that returned it
+ * without replying still looked correct on the host and hung the client on the
+ * target. These are the real values: the dispatch layer interprets a negative
+ * count as "reply with N iovec parts", and NOREPLY means the handler itself
+ * already called MsgReply. */
+#define _RESMGR_NOREPLY ((int)(-2147483647 - 1))       /* INT_MIN: no reply   */
+#define _RESMGR_DEFAULT ((int)(-2147483647 - 1 + 1))   /* INT_MIN + 1         */
+#define _RESMGR_NPARTS(_num) (-(_num))
+#define _RESMGR_ERRNO(_err) (_err)
+#define _RESMGR_STATUS(_c, _s) ((_c)->status = (_s))
+#define _RESMGR_PTR(_h, _p, _n) (SETIOV((_h)->iov + 0, (_p), (_n)), _RESMGR_NPARTS(1))
 
 /* Attach flags (unused values kept out; the gate attaches with flags = 0). */
 #define _RESMGR_FLAG_ATTACH_LOCAL 0x0001u

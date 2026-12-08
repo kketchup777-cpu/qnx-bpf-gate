@@ -164,6 +164,14 @@ static void sg_qnx_ham_armed_externally(void);
 static sg_gate_t   sg_gate_storage;  /* the one gate this process owns    */
 static sg_gate_t  *sg_gate;          /* NULL until sg_qnx_run() starts    */
 static const char *sg_device_path = SG_DEVICE_PATH;
+
+/* C7 ingress ports. These constants are mirrored in sg_abi.h for the host
+ * build and in the Rust CLI; the QNX driver is where they become real paths. */
+#define SG_NODE_CTL          SG_DEVICE_PATH "/ctl"
+#define SG_NODE_CHASSIS      SG_DEVICE_PATH "/in/chassis"
+#define SG_NODE_INFOTAINMENT  SG_DEVICE_PATH "/in/infotainment"
+#define SG_INGRESS_CHASSIS   1u
+#define SG_INGRESS_INFOTAINMENT 2u
 static FILE       *sg_telemetry;     /* rt->log_path, or stderr           */
 
 static dispatch_t             *sg_dpp;
@@ -428,26 +436,30 @@ static int sg_qnx_io_write(resmgr_context_t *ctp, io_write_t *msg,
             }
         }
 
-        /* D3 reply contract: write() returns the number of bytes consumed, so
-         * the producer sees a complete POSIX write, and the newest telemetry
-         * line is attached as reply data via resmgr_msgwrite() for a client
-         * that wants the last decision inline. When several frames arrive in
-         * one write only the last line is echoed; the authoritative per-frame
-         * record is the JSONL sink above, which received every line. */
+        /* write() must return the number of bytes CONSUMED, via the documented
+         * helper: iofunc_write_reply() sets ctp->status and returns the value
+         * the dispatch layer needs.
+         *
+         * Two bugs lived here and T2 found both at once as a hung sgctl:
+         *
+         *  1. the handler returned _RESMGR_NOREPLY after merely setting the byte
+         *     count, i.e. it claimed to have replied without replying. The
+         *     client stayed REPLY-blocked forever, and on QNX Neutrino a
+         *     REPLY-blocked client cannot even be killed until the server
+         *     replies.
+         *  2. it also called resmgr_msgwrite(ctp, line, ...) and then replied,
+         *     which is a double-reply hazard. The per-frame decision is already
+         *     durable in the JSONL sink, so nothing needs echoing here; a
+         *     producer that wants verdicts reads the sink or calls
+         *     devctl(STATS).
+         *
+         * There is no iofunc_write_reply() in QNX 8.0 (the stub invented it):
+         * the documented idiom is _IO_SET_WRITE_NBYTES + _RESMGR_NPARTS(0).
+         *
+         * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_write_default.html */
+        (void)line_len;
         _IO_SET_WRITE_NBYTES(ctp, nbytes);
-        if (line_len > 0u)
-        {
-            if (resmgr_msgwrite(ctp, line, line_len, 0u) < 0)
-            {
-                /* The write already succeeded for the gate's purposes; a
-                 * reply-copy failure must not be reported as a dropped
-                 * frame. */
-                (void)fprintf(stderr,
-                              "can-gate: telemetry reply copy failed: %s\n",
-                              strerror(errno));
-            }
-        }
-        return _RESMGR_NOREPLY;
+        return _RESMGR_NPARTS(0);
     }
 }
 
@@ -458,10 +470,13 @@ static int sg_qnx_io_write(resmgr_context_t *ctp, io_write_t *msg,
 static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
                             RESMGR_OCB_T *ocb);
 
-/* Reply helper. The QNX 8.0 idiom for devctl replies is: reuse the received
- * message's reply area (_DEVCTL_DATA(msg->o)), fill msg->o, point ctp->iov[0] at
- * header+payload, and return _RESMGR_NOREPLY. `ret_val` carries the
- * device-specific status (0 = ok, otherwise the sg_gate_* reason code). */
+/* Reply helper. The QNX 8.0 idiom for a devctl reply is: fill msg->o, point
+ * ctp->iov[0] at header+payload, and return _RESMGR_NPARTS(1) so the dispatch
+ * layer sends it. `ret_val` carries the device-specific status (0 = ok,
+ * otherwise the sg_gate_* reason code).
+ *
+ * NOTE: returning _RESMGR_NOREPLY here is WRONG unless this function itself
+ * calls MsgReply. It does not, so the client would block forever. */
 static int sg_qnx_devctl_reply(resmgr_context_t *ctp, io_devctl_t *msg,
                                int ret_val, const void *out, size_t out_len);
 
@@ -490,10 +505,19 @@ static int sg_qnx_devctl_reply(resmgr_context_t *ctp, io_devctl_t *msg,
      * is at most one fixed struct (~64 B), so this never truncates. Clamp and
      * convert once, explicitly. */
     msg->o.nbytes = (out_len > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)out_len;
-    /* SETIOV lives in <sys/neutrino.h>; out_len is size_t, and the iovec length
-     * is size_t, so no narrowing happens here. */
+
+    /* _RESMGR_PTR() sets ctp->iov[0] to {&msg->o, n} and returns
+     * _RESMGR_NPARTS(1), which is the value the dispatch layer must return so it
+     * can send the reply itself.
+     *
+     * Returning _RESMGR_NOREPLY here was the T2 hang: it tells the dispatch
+     * layer "I have already replied", but nothing had replied, so sgctl stayed
+     * REPLY-blocked indefinitely and could not be killed.
+     *
+     * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/r/resmgr_attach.html
+     *      (the _RESMGR_NPARTS/_RESMGR_PTR contract in <sys/resmgr.h>) */
     SETIOV(ctp->iov + 0, &msg->o, sizeof(msg->o) + out_len);
-    return _RESMGR_NOREPLY;
+    return _RESMGR_NPARTS(1);
 }
 
 /* Reads the devctl input payload into `dst` (resmgr_msgread handles the
@@ -579,6 +603,10 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         }
 
         rc = sg_gate_load_policy(g, sg_load_buf, (size_t)got);
+        (void)fprintf(stderr,
+                      "can-gate: POLICY_LOAD %zu bytes rc=%d "
+                      "(generation=%u program_valid=%d)\n",
+                      (size_t)got, rc, g->generation, g->program_valid);
 
         /* Reply with the identity of whatever policy is now advertised: on
          * success the new one, on failure the previous generation plus
@@ -909,18 +937,40 @@ int sg_qnx_run(const sg_runtime_t *rt)
     sg_qnx_setup_funcs();
     sg_qnx_setup_attr();
 
-    if (resmgr_attach(sg_dpp,            /* dispatch handle                  */
-                      &sg_resmgr_attr,   /* nparts_max/msg_max_size/flags    */
-                      sg_device_path,    /* "/dev/can-gate"                  */
-                      _FTYPE_ANY,        /* any file type                    */
-                      0u,                /* flags: private path, not a mount */
-                      &sg_connect_funcs, /* connect table                    */
-                      &sg_io_funcs,      /* io table                         */
-                      &sg_attr) == -1)   /* attribute/handle for iofunc      */
+    /* Three nodes, not one (integration plan C7): the PATH a frame arrives on
+     * is the sender identity, so each ingress port gets its own node and its own
+     * descriptor. sgctl talks only to /ctl, which accepts devctl and rejects
+     * write().
+     *
+     *   /dev/can-gate/in/chassis         frames, ingress port 1
+     *   /dev/can-gate/in/infotainment    frames, ingress port 2
+     *   /dev/can-gate/ctl                devctl only
+     *
+     * All three share one attribute and one set of handler tables: single-threaded
+     * dispatch means there is no per-node locking to get wrong. */
     {
-        sg_qnx_fail(sg_gate, "resmgr_attach failed", errno);
-        sg_qnx_teardown();
-        return -1;
+        static const struct { const char *path; uint32_t port; } sg_nodes[] = {
+            { SG_NODE_CTL, 0u },
+            { SG_NODE_CHASSIS, SG_INGRESS_CHASSIS },
+            { SG_NODE_INFOTAINMENT, SG_INGRESS_INFOTAINMENT }
+        };
+        size_t ni;
+
+        for (ni = 0u; ni < (sizeof sg_nodes / sizeof sg_nodes[0]); ni++)
+        {
+            int id = resmgr_attach(sg_dpp, &sg_resmgr_attr, sg_nodes[ni].path,
+                                   _FTYPE_ANY, 0u, &sg_connect_funcs,
+                                   &sg_io_funcs, &sg_attr);
+
+            if (id == -1)
+            {
+                (void)fprintf(stderr, "can-gate: resmgr_attach(%s): %s\n",
+                              sg_nodes[ni].path, strerror(errno));
+                sg_qnx_fail(sg_gate, "resmgr_attach failed", errno);
+                sg_qnx_teardown();
+                return -1;
+            }
+        }
     }
 
     /* 5. Realtime dispatch. SchedSet() applies to the calling thread, and with a

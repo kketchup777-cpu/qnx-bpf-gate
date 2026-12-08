@@ -194,11 +194,11 @@ int iofunc_devctl_default(resmgr_context_t *ctp, io_devctl_t *msg,
 /* Reply helpers                                                              */
 /* ------------------------------------------------------------------------- */
 
-/* iofunc_write_reply() replies with the accumulated iovec and the given byte
- * count; iofunc_write_short() replies with 0 bytes, which the client sees as a
- * short write. Both return _RESMGR_NOREPLY. */
-/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_write_reply.html */
-int iofunc_write_reply(resmgr_context_t *ctp, int nbytes);
+/* There is NO iofunc_write_reply() in QNX 8.0. Verified at T2 against the real
+ * <sys/iofunc.h>: the stub had invented it, and using it failed the target
+ * build. The documented write() reply idiom is
+ *     _IO_SET_WRITE_NBYTES(ctp, nbytes); return _RESMGR_NPARTS(0);
+ * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_write_default.html */
 int iofunc_write_short(resmgr_context_t *ctp);
 
 /* Generic reply over an explicit iovec, used by the devctl handlers. */
