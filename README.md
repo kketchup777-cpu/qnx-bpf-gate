@@ -154,7 +154,7 @@ and its actual verification status.
 | Verify-then-swap: a rejected load keeps the running policy | `sg_gate_load_policy` (C6) | **verified on target**: rejected load, generation unchanged, traffic still decided by the old policy |
 | Fuel bound proven, not faulted on | `sg_program_verify` (C8) | **verified on host + target** (unit + sabotage pair; `maxpath` in telemetry) |
 | Restart re-verifies the last known good policy and comes up latched | `sg_gate_boot_from_lkg` (C9) | **verified on target**: `panic_reason=7`, epoch 1→2, CLEAR resumes; corrupt LKG refused |
-| Out-of-process `ham` restart arming | `c_gateway/src/sg_ham_arm.c` | **arming verified on target**; end-to-end restart is T4 |
+| Out-of-process `ham` restart arming | `c_gateway/src/sg_ham_arm.c` | **cross-compiled for QNX 8.0 and host-tested** (end-to-end `ham` restart on target is T4) |
 | `secpol` five-permission class enforced | `sg_gate_qnx.c` `SG_PERM_*` + `secpol/gate.pol` | **binding verified on target**; class names compared against the driver by eval; DENY path needs the policy in the IFS (T4) |
 | `secpol` grammar | `secpol/gate.pol` | **verified on host**: SDP 8.0 `secpolcompile` accepts it, and rejects the previous invented grammar (`eval.sh` → `secpol:compiles`, `tests/host/secpol_compile.sh`) |
 | Torque Envelope Gate dashboard (one self-contained HTML file) | `rust_cli/src/html.rs` · `view --html` | **verified on host** (golden structure test + §4.6(i) audit over the generated page) |
