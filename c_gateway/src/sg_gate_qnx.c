@@ -350,6 +350,62 @@ static void sg_qnx_ham_armed_externally(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* C11: secpol                                                               */
+/* ------------------------------------------------------------------------- */
+/* The five capability names. They are string literals in one place so
+ * tests/host/check_secpol_class.py can compare the set this driver actually
+ * enforces against the `class can_gate { ... }` list in secpol/gate.pol. If the
+ * two ever drift, the policy grants a permission nothing checks (a silent hole)
+ * or the gate demands one the policy never grants (a dead gate) -- which is why
+ * this is a real comparison in eval, not a SKIP.
+ *
+ * They are process-level capabilities, not per-object ones, so every check
+ * passes otype 0. */
+#define SG_PERM_SEND    "send"     /* may write frames to an ingress node     */
+#define SG_PERM_OBSERVE "observe"  /* may read stats / policy info            */
+#define SG_PERM_LOAD    "load"     /* may devctl(POLICY_LOAD)                 */
+#define SG_PERM_LATCH   "latch"    /* may devctl(LATCH)                       */
+#define SG_PERM_CLEAR   "clear"    /* may devctl(LATCH_CLEAR)                 */
+
+static secpol_file_t *sg_secpol;                 /* NULL: default policy file */
+static secpol_permission_t *sg_perm_send;
+static secpol_permission_t *sg_perm_observe;
+static secpol_permission_t *sg_perm_load;
+static secpol_permission_t *sg_perm_latch;
+static secpol_permission_t *sg_perm_clear;
+
+/* Resolve one capability. A NULL result is a REFUSAL, never "allow": the docs
+ * say secpol_get_permission() returns NULL on failure, and with a policy in
+ * force an unknown class or permission is always denied. Treating NULL as
+ * "no policy, so permit" would turn a typo in gate.pol into an open gate. */
+static secpol_permission_t *sg_qnx_perm(const char *name)
+{
+    secpol_permission_t *p = secpol_get_permission(sg_secpol, "can_gate", name,
+                                                   0u);
+
+    if (p == NULL)
+    {
+        (void)fprintf(stderr,
+                      "can-gate: secpol has no can_gate/%s permission; every "
+                      "request needing it will be REFUSED\n", name);
+    }
+    return p;
+}
+
+/* Check a capability for a client. Returns 1 when permitted, 0 when denied, and
+ * deliberately does not distinguish errno: the QNX docs say all errors should be
+ * treated identically, and "denied" is the only safe reading of an error. */
+static int sg_qnx_permitted(const resmgr_context_t *ctp,
+                            const secpol_permission_t *perm)
+{
+    if (ctp == NULL || perm == NULL)
+    {
+        return 0;
+    }
+    return (secpol_check_permission(&ctp->info, 0u, perm) == 0) ? 1 : 0;
+}
+
+/* ------------------------------------------------------------------------- */
 /* C9: the LKG filesystem                                                    */
 /* ------------------------------------------------------------------------- */
 /* Last known good policy. /dev/shmem is a tmpfs, so it survives a restart of the
@@ -491,6 +547,49 @@ static int sg_qnx_lkg_store(const uint8_t *bytes, size_t len)
  * devctl(POLICY_LOAD)), not by open(O_RDWR). Write mode alone grants only frame
  * ingest, which is exactly what an infotainment producer needs, and it cannot
  * change the policy. */
+
+/* open: establish the two data-path capabilities up front so a client without
+ * can_gate/send cannot even hold a write descriptor. iofunc_open_default() does
+ * the mode/permission/OCB work; the secpol checks are ours (C11).
+ *
+ * `send` is required to open an ingress node for writing, `observe` to open it
+ * for reading. The ctl node needs neither: its capabilities are checked per
+ * devctl, where the policy decision actually lives. */
+static int sg_qnx_connect_open(resmgr_context_t *ctp, io_open_t *msg,
+                               RESMGR_HANDLE_T *handle, void *extra);
+
+static int sg_qnx_connect_open(resmgr_context_t *ctp, io_open_t *msg,
+                               RESMGR_HANDLE_T *handle, void *extra)
+{
+    int rc = iofunc_open_default(ctp, msg, handle, extra);
+
+    if (rc != EOK)
+    {
+        return rc;
+    }
+    /* The access mode the client asked for. <sys/iomsg.h> gives io_open_t as a
+     * union whose _io_connect member carries the O_* flags: `mode` holds
+     * _IO_FLAG_*, `access` holds S_I*. The old `msg->io.mode` spelling does not
+     * exist (T1/T2 verified against the real header). */
+    if ((msg->connect.mode & _IO_FLAG_WR) != 0u)
+    {
+        if (!sg_qnx_permitted(ctp, sg_perm_send))
+        {
+            (void)fprintf(stderr,
+                          "can-gate: REFUSED open(O_WRONLY): the client is not "
+                          "permitted can_gate/send\n");
+            return EPERM;
+        }
+    }
+    else if ((msg->connect.mode & _IO_FLAG_RD) != 0u)
+    {
+        if (!sg_qnx_permitted(ctp, sg_perm_observe))
+        {
+            return EPERM;
+        }
+    }
+    return EOK;
+}
 
 /* unlink of /dev/can-gate: refused. If the safety node can be removed, the
  * producer's writes start failing with ENOENT and the platform loses its single
@@ -748,6 +847,17 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
     {
     case SG_DEV_CMD(SG_QNX_DCMD_POLICY_LOAD):
     {
+        /* C11: only an operator type may replace the enforcement policy. A NULL
+         * permission handle (no policy file, or a typo in gate.pol) denies here
+         * rather than defaulting open. */
+        if (!sg_qnx_permitted(ctp, sg_perm_load))
+        {
+            (void)fprintf(stderr,
+                          "can-gate: REFUSED device_command(0x%08x): the client "
+                          "is not permitted can_gate/load\n",
+                          (unsigned)msg->i.dcmd);
+            return EPERM;
+        }
         int              got;
         int              rc;
         sg_policy_info_t info;
@@ -808,6 +918,11 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
     {
         sg_policy_info_t info;
 
+        if (!sg_qnx_permitted(ctp, sg_perm_observe))
+        {
+            return EPERM;
+        }
+
         sg_gate_policy_info(g, &info);
         return sg_qnx_devctl_reply(ctp, msg, 0, &info, sizeof(info));
     }
@@ -817,6 +932,11 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         uint64_t         reason = 0ull;
         sg_policy_info_t info;
         int              got;
+
+        if (!sg_qnx_permitted(ctp, sg_perm_latch))
+        {
+            return EPERM;
+        }
 
         got = sg_qnx_devctl_payload(ctp, msg, &reason, sizeof(reason));
         if (got < 0)
@@ -850,6 +970,10 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         int              got;
         int              rc;
 
+        if (!sg_qnx_permitted(ctp, sg_perm_clear))
+        {
+            return EPERM;
+        }
         got = sg_qnx_devctl_payload(ctp, msg, &token, sizeof(token));
         if (got < 0)
         {
@@ -979,6 +1103,7 @@ static void sg_qnx_setup_funcs(void)
 
     /* open/mknod/mount stay iofunc defaults (see the connect-function note
      * above); only unlink/rename are refused. */
+    sg_connect_funcs.open = sg_qnx_connect_open;
     sg_connect_funcs.unlink = sg_qnx_connect_unlink;
     sg_connect_funcs.rename = sg_qnx_connect_rename;
 
@@ -1162,6 +1287,18 @@ int sg_qnx_run(const sg_runtime_t *rt)
             (void)sg_qnx_load_initial_policy(sg_gate, SG_INITIAL_POLICY);
         }
     }
+
+    /* 2b. secpol capabilities (C11). Resolved BEFORE attaching because
+     *     secpol_resmgr_attach() wants the policy in place. A NULL handle is a
+     *     refusal, so a policy without a can_gate class yields a gate that
+     *     accepts connections and then denies every operation: fail-safe, and
+     *     the reason is printed once at startup. */
+    sg_secpol = secpol_open(NULL, SECPOL_USE_AS_DEFAULT);
+    sg_perm_send = sg_qnx_perm(SG_PERM_SEND);
+    sg_perm_observe = sg_qnx_perm(SG_PERM_OBSERVE);
+    sg_perm_load = sg_qnx_perm(SG_PERM_LOAD);
+    sg_perm_latch = sg_qnx_perm(SG_PERM_LATCH);
+    sg_perm_clear = sg_qnx_perm(SG_PERM_CLEAR);
 
     /* 3. Dispatch channel. dispatch_create_channel() is the QNX 8.0 call that
      *    also gives the resmgr its channel id up front. */

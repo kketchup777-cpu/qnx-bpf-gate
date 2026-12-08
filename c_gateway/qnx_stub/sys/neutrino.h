@@ -48,8 +48,12 @@
 #ifndef RESMGR_OCB_T
 #  define RESMGR_OCB_T IOFUNC_OCB_T
 #endif
+/* Real <sys/iofunc.h> sets RESMGR_HANDLE_T to IOFUNC_ATTR_T (the iofunc_attr_t),
+ * with <sys/resmgr.h> falling back to `void` only when nothing defined it. The
+ * connect `open` slot takes this, so a `void` fallback makes the host build
+ * disagree with the target about the handler signature (C11 hit exactly that). */
 #ifndef RESMGR_HANDLE_T
-#  define RESMGR_HANDLE_T void
+#  define RESMGR_HANDLE_T iofunc_attr_t
 #endif
 
 /* iov_t and SETIOV live in sys/iov.h, which mirrors the QNX 8.0 header split:

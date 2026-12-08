@@ -52,7 +52,9 @@ typedef struct _iofunc_mount {
 
 /* iofunc_attr_t. The gate sets/reads: mode, nbytes, mount. Field NAMES are
  * real; offsets are not, and never matter on the host. */
-typedef struct _iofunc_attr {
+/* The tag + typedef are declared in <sys/resmgr.h> because RESMGR_HANDLE_T is
+ * this type and the connect prototypes there name it before this header. */
+struct _iofunc_attr {
     uint32_t            flags;
     int32_t             mount_flags;
     iofunc_mount_t     *mount;
@@ -67,7 +69,7 @@ typedef struct _iofunc_attr {
     uint32_t            inode;
     int32_t             notify;
     iov_t               count;
-} iofunc_attr_t;
+};
 
 /* The library's own OCB. A driver that extends the OCB sets RESMGR_OCB_T to its
  * own struct, embeds this as the first member, and supplies

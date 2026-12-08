@@ -111,6 +111,12 @@ check_that "c:libsgate-exists" "test -f $BUILD/libsgate.a"
 # QNX-only source must at least parse as C99 on this host (no SDP needed).
 check_that "c:qnx-source-parses" "make -s qnx-static 2>&1"
 
+# C11: the secpol capability set is a REAL comparison, not a skip. A policy that
+# grants a permission nothing checks, or code that demands one the policy never
+# grants, are both silent failures on a target.
+check_that "qnx:secpol-class-matches-driver" \
+  "python3 tests/host/check_secpol_class.py"
+
 # sg_gate.c must stay OS-free: no stdio/unistd includes may creep in.
 check_that "c:gate-core-os-free" \
   "! grep -nE '#include <(stdio|unistd|fcntl|sys/[a-z]+)\\.h>' c_gateway/src/sg_gate.c"

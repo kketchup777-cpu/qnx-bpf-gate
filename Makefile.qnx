@@ -56,7 +56,10 @@ WARN := -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion \
 # -D_POSIX_C_SOURCE was actively hiding the API we need. Do not add
 # -D_POSIX_C_SOURCE here; QNX gives POSIX 2008 by default.
 QNX_CFLAGS := $(CSTD) $(WARN) -O2 $(QNX_FLAGS) -I $(INC) -D_QNX_SOURCE=1
-QNX_LDFLAGS := $(QNX_FLAGS)
+# libsecpol supplies secpol_* (C11). It is part of the QNX 8.0 runtime, so this
+# adds no external dependency; without it the reference to secpol_get_permission
+# is simply undefined at link time.
+QNX_LDFLAGS := $(QNX_FLAGS) -lsecpol
 
 # libsgate: every platform-neutral object. sg_gate_posix.c is EXCLUDED (it is the
 # host driver); sg_gate_qnx.c is INCLUDED (it is the target driver).

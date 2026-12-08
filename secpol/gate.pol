@@ -1,330 +1,205 @@
-/*
- * gate.pol — Sealed-SDV security policy for the /dev/can-gate resource manager
- * SPDX-License-Identifier: Apache-2.0
- *
- * TARGET: QNX SDP 8.0 — the secpol / security-policy subsystem.
- *
- *   This file is NOT a host artifact and is NOT compiled by the host build.
- *   It must be compiled with the security-policy compiler that ships inside
- *   QNX SDP 8.0 ($QNX_HOST/usr/bin) and installed into the target's IFS. The
- *   exact commands, the install path, the `pidin` verification and the honest
- *   fallback when a custom IFS rebuild is not available are all in
- *   secpol/README.md.
- *
- *   GRAMMAR STATUS: no QNX SDP exists on the machine this was authored on, so
- *   this policy has never been through the SDP compiler. It is written against
- *   the documented QNX 8.0 secpol constructs — `policy { }`, `type`, `procmgr`,
- *   `class`, `allow`, `deny` — and every grant carries a comment naming the
- *   syscall or gateway code path that needs it, so a reviewer with an SDP can
- *   check the policy against the source line by line. Anything the compiler
- *   rejects is a syntax fix, not a design change; the grant set below is the
- *   design. README step 7 lists the exact verification to run on the target.
- *
- * THREAT MODEL THIS POLICY ENFORCES
- *
- *   The infotainment partition is assumed compromised. It runs arbitrary code
- *   and must still be unable to steer the vehicle, because every CAN frame it
- *   produces passes through /dev/can-gate and is evaluated by a sealed eBPF
- *   policy it cannot read, sign or replace. This policy is the second, coarser
- *   boundary: even a fully compromised infotainment process may only open
- *   /dev/can-gate and write frames to it. It may not read the node, may not
- *   issue devctl(2) to it, and may not reach any other path, class or service
- *   on the system.
- *
- *   The operator partition is the only type allowed to issue devctl(2) — that
- *   is the policy-load, latch and stats channel. A compromised infotainment
- *   process therefore cannot swap the enforcement policy; it can only offer
- *   frames, which the policy already judges.
- *
- *   The gate itself is a resource manager: IPC and devctl only. It opens no
- *   hardware, no network, and executes nothing after start, so a memory-safety
- *   bug in the policy VM cannot be turned into code execution inside the gate
- *   and then into arbitrary device access.
- */
+# gate.pol — QNX 8.0 security policy (secpol) for the /dev/can-gate resource manager
+# SPDX-License-Identifier: Apache-2.0
+#
+# STATUS: the grammar is compiled. The real secpolcompile from QNX SDP 8.0 accepts
+# this file (exit 0, 1072-byte binary policy container) inside the local qnx-sdp:8.0
+# image, and rejects the invented grammar of the previous revision, which is the
+# negative control in tests/host/secpol_compile.sh. ./eval.sh runs that as
+# `secpol:compiles` and skips it, with a printed reason, on a machine without the
+# image. Constructs are cited line by line below.
+#
+# ENFORCEMENT IS NOT VERIFIED: a compile says this is syntactically a QNX 8.0
+# policy. Whether procnto enforces it, and whether the binding checks in the right
+# paths, needs a booted target — target test T4 (docs/INTEGRATION_PLAN.md §5).
+#
+# The one join between this file and the C binding is checkable on the host and is
+# checked: the permission names in `class can_gate` below must equal the names
+# sg_gate_qnx.c looks up. tests/host/lint_secpol_class.sh enforces that.
+#
+# Grammar sources (QNX SDP 8.0, read 2026-12-08):
+#   language     https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/secpol_language.html
+#   abilities    https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/abilities_reference.html
+#   check/perm   https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_check_permission.html
+#                https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_get_permission.html
+#   no-policy    https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/check_custom_permissions.html
+#   image opts   https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/mkqnximage_secpol.html
+#
+# THE THREE CONSTRUCTS USED, AND WHY EACH ONE IS THE DOCUMENTED FORM
+#
+#   `type sg_gate_t;`                     — "The type statement declares a security
+#   `allow X self:ability { ... };`         type by name" (language page).
+#   `allow_attach X /path;`               — "allows the random process to provide the
+#                                           path /dev/random" (same page). The path may
+#                                           carry a file-type prefix; plain paths are
+#                                           _FTYPE_ANY, which is what resmgr_attach()
+#                                           uses here.
+#   `allow X Y:class perm;`               — "allow ptype ftype : file read;" (same page).
+#   `class can_gate { ... };`             — "class file { read write delete execute };"
+#                                           (same page) plus secpol_get_permission()
+#                                           lookups on the C side.
+#
+# THERE IS NO `deny` STATEMENT in this grammar. A permission that is not granted is
+# not granted; the previous revision of this file invented `deny X -> "/path" { ... }`,
+# `policy { }`, `procmgr { }` and per-type `class { }` blocks, which is why it is
+# marked defect D6 in docs/ARCHITECTURE.md §9. Every restriction below is therefore
+# expressed as an absence, and the absences are spelled out in comments so a reviewer
+# can tell a deliberate omission from a forgotten grant.
+#
+# THREAT MODEL
+#
+#   The infotainment unit is assumed compromised: it runs arbitrary code and must
+#   still be unable to steer the vehicle. Two boundaries stand between it and the
+#   actuator bus, and this policy is the outer one:
+#
+#     inner   the sealed eBPF policy inside can-gate (signature, verifier, VM).
+#             Independent of secpol; runs on the host and on the target.
+#     outer   this file: which client type may open which path, and which of
+#             load / latch / clear it may issue. Enforced by procnto.
+#
+#   What this policy buys: even with the gate's own code compromised, or with a
+#   stolen frame buffer, a client of type sg_infotain_t cannot load a policy, cannot
+#   latch, cannot clear and cannot attach a path. What it does NOT buy is described
+#   under "limits" at the end of the file. Stating that plainly matters more than one
+#   more grant.
 
-policy {
-    /* ===================================================================== */
-    /* Type: gate — the /dev/can-gate resource manager (process "can-gate")   */
-    /* ===================================================================== */
-    /*
-     * Capabilities are exactly what a resource manager that only does IPC and
-     * devctl needs. Nothing below is granted "for convenience": every line maps
-     * to a call in c_gateway/src/sg_gate_qnx.c.
-     */
-    type gate {
-        procmgr {
-            /*
-             * resmgr_attach(&dpp, &attr, "/dev/can-gate", ...) needs to publish
-             * a path in the process-manager path space. This is the core grant:
-             * without it the gate cannot create its node at all.
-             */
-            allow PROCMGR_AID_PATHSPACE;
+# ---------------------------------------------------------------------------
+# Types
+# ---------------------------------------------------------------------------
+# `sg_gate_t` is both the type of the can-gate process and — because a channel
+# inherits the type of the process that creates it (language page, "Example of an
+# uncompiled policy file") — the type of the three channels it attaches. That is why
+# the object side of every client rule below is sg_gate_t, and why the C side can pass
+# secpol_type_id() as the otype argument of secpol_check_permission().
+type sg_gate_t;
 
-            /*
-             * SchedSet(0, 0, SCHED_FIFO, &SG_SCHED_PRIO) raises the dispatch
-             * thread to priority 63. On QNX that is a privileged operation and
-             * requires the priority ability.
-             */
-            allow PROCMGR_AID_PRIORITY;
+# The untrusted producer: head unit, telemetry relay, anything on the non-safety side.
+type sg_infotain_t;
 
-            /*
-             * The resmgr library replies to clients with pulses/signals; the
-             * HAM heartbeat and HAM restart handshake also use them. PULSE and
-             * SIGNAL are required for any server that answers a client.
-             */
-            allow PROCMGR_AID_PULSE;
-            allow PROCMGR_AID_SIGNAL;
+# The trusted producer: the actuator bridge / chassis sender.
+type sg_chassis_t;
 
-            /*
-             * NOT granted — the whole point of confining the gate:
-             *
-             *   EXEC / SPAWN / FORK  no child processes, no exec after start.
-             *                        A compromised gate cannot become a shell.
-             *   IO                   the gate opens no device, driver or file
-             *                        other than its own node and its read-only
-             *                        sealed policy; it never touches hardware
-             *                        directly, so it must not be able to.
-             *   NET                  no sockets, no io-sock, no remote input.
-             *   INTERRUPT            no ISR/IGID attachment: frames arrive over
-             *                        IPC from the producer, not from a driver.
-             *   MEM_PHYS             no physical memory mapping.
-             *   TRACE / DEBUG        no tracing or debugging of other processes;
-             *                        /proc/self/mem-style access is not needed.
-             *   RSRCDB               no resource-manager database writes.
-             *   SETUID / SETGID      no identity changes after start.
-             *   CHROOT               no root-prefix changes to redirect paths.
-             *
-             * These are explicit denies so the intent survives any future
-             * change to the system-wide default ability set.
-             */
-            deny PROCMGR_AID_EXEC;
-            deny PROCMGR_AID_SPAWN;
-            deny PROCMGR_AID_FORK;
-            deny PROCMGR_AID_IO;
-            deny PROCMGR_AID_NET;
-            deny PROCMGR_AID_INTERRUPT;
-            deny PROCMGR_AID_MEM_PHYS;
-            deny PROCMGR_AID_MEM_GLOBAL;
-            deny PROCMGR_AID_TRACE;
-            deny PROCMGR_AID_DEBUG;
-            deny PROCMGR_AID_RSRCDB;
-            deny PROCMGR_AID_SETUID;
-            deny PROCMGR_AID_SETGID;
-            deny PROCMGR_AID_CHROOT;
-        }
+# The operator: sgctl on the target. The only type that may load, latch or clear.
+type sg_admin_t;
 
-        /*
-         * Access classes the gate itself needs while serving. These describe the
-         * gate as a *server*: it writes replies to clients and answers devctl.
-         * It never performs an io_read on its own node (there is nothing to
-         * read) and never mmaps client buffers.
-         */
-        class {
-            allow write;    /* io_write()/io_devctl() replies to clients        */
-            allow devctl;   /* SG_DCMD_CANGATE_* server side                    */
-            allow connect;  /* accept open() from permitted types              */
-            deny  read;     /* no io_read: the node carries no readable state   */
-            deny  mmap;     /* no shared-memory mapping of the node             */
-        }
+# ---------------------------------------------------------------------------
+# Custom class: the gate's own permission vocabulary
+# ---------------------------------------------------------------------------
+# The five names below are exactly the ones sg_gate_qnx.c looks up with
+# secpol_get_permission(NULL, "can_gate", <name>, 0); tests/host/lint_secpol_class.sh
+# compares the two sets and fails if either side drifts. Picking a class name unique to
+# this resource manager is what the language page recommends, so `send` here means
+# "send a CAN frame to the gate", not "send on some socket".
+#
+#   send      open an ingress path and write sg_can_frame_t[] to it
+#   observe   open /dev/can-gate/ctl and read policy info and counters
+#   load      devctl POLICY_LOAD   (verify, then swap the active policy)
+#   latch     devctl PANIC_LATCH   (stop deciding traffic; every frame blocks)
+#   clear     devctl LATCH_CLEAR   (resume under the already-verified policy)
+#
+# Note what is missing: there is no `read` permission. Ingress paths are write-only
+# and replies come back as devctl data, so a client that wants to see other producers'
+# verdicts needs `observe`, which only the operator has.
+class can_gate { send observe load latch clear };
 
-        /*
-         * Path rules for the gate. It may serve its own node, read its pinned
-         * public key and the boot-time sealed policy, and talk to HAM. Nothing
-         * else, and the catch-all deny is absolute.
-         */
-        allow path "/dev/can-gate" {
-            write;
-            devctl;
-        }
+# ---------------------------------------------------------------------------
+# Paths the gate may attach
+# ---------------------------------------------------------------------------
+# resmgr_attach() to a path is refused unless an allow_attach rule names both the
+# process type and the path (language page: "After this policy has been installed in
+# procnto, it is not possible to attach any path that is not explicitly allowed,
+# including procmgr symbolic links"). Three rules, three paths, no wildcard: a
+# wildcard here would let a compromised gate publish anything it likes.
+allow_attach sg_gate_t /dev/can-gate/ctl;
+allow_attach sg_gate_t /dev/can-gate/in/chassis;
+allow_attach sg_gate_t /dev/can-gate/in/infotainment;
 
-        /* Pinned Ed25519 signer key (read-only; sg_read_pubkey_hex()). */
-        allow path "/etc/sealed-sdv/keys/*.pub" {
-            read;
-        }
+# ---------------------------------------------------------------------------
+# Clients may connect to the gate's channels
+# ---------------------------------------------------------------------------
+# Connecting is a separate permission (`channel connect`) from what the client may
+# then do, and by default nobody may connect to a channel whose type is not `default`.
+# All three client types need it; the operator needs it to reach /dev/can-gate/ctl.
+allow { sg_chassis_t sg_infotain_t sg_admin_t } sg_gate_t:channel connect;
 
-        /* Boot-time sealed policy, SG_INITIAL_POLICY (read-only). */
-        allow path "/etc/sealed-sdv/active.sealed" {
-            read;
-        }
+# ---------------------------------------------------------------------------
+# Who may send frames
+# ---------------------------------------------------------------------------
+# Both producer types receive `send` and nothing else. One statement per type, because
+# the rule set is the documentation: reading it tells you a producer never has
+# observe/load/latch/clear, rather than making you look up a permission mask.
+allow sg_chassis_t  sg_gate_t:can_gate send;
+allow sg_infotain_t sg_gate_t:can_gate send;
 
-        /* Telemetry append sink, if rt->log_path points outside /dev/shm. */
-        allow path "/var/log/sealed-sdv/*.jsonl" {
-            write;
-        }
+# HONEST LIMIT: with a single `send` permission, this layer does not by itself say
+# "chassis may send but infotainment may not" — both hold the same permission on the
+# same channel type. What separates them is the *path*: each producer is launched
+# against its own ingress path (docs/ARCHITECTURE.md §6.2), the gate records ingress
+# from the attribute of the path the client opened and never from frame content
+# (§4, [C7]), and the sealed policy's `field=ingress` rule then decides.
+#
+# The refinement that would push the distinction down into procnto is documented and
+# deliberately not taken yet: attach each ingress path with its own channel type
+# (`allow_attach sg_gate_t /dev/can-gate/in/chassis sg_in_chassis_t;` — the language
+# page's "Specifying a channel type" form) and pass that type as the otype argument of
+# secpol_check_permission(). It changes what the C binding must pass, so it is a T4
+# decision, not something to guess here.
 
-        /* HAM registration: ham_attach()/ham_heartbeat(). */
-        allow path "/dev/ham" {
-            connect;
-            write;
-        }
+# ---------------------------------------------------------------------------
+# Who may operate the gate
+# ---------------------------------------------------------------------------
+# Four separate statements rather than one mask, so the load/latch/clear split stays
+# visible: `clear` is what turns traffic back on after a restart [C9], and it is worth
+# being able to see at a glance that only sg_admin_t holds it.
+allow sg_admin_t sg_gate_t:can_gate observe;
+allow sg_admin_t sg_gate_t:can_gate load;
+allow sg_admin_t sg_gate_t:can_gate latch;
+allow sg_admin_t sg_gate_t:can_gate clear;
 
-        /*
-         * Explicit deny of everything else. Placed last so it reads as the
-         * closing statement of the type; QNX secpol gives deny rules
-         * precedence over allows that appear later in the file, so order here
-         * is documentation, not semantics.
-         */
-        deny path "/**";
-    }
+# ---------------------------------------------------------------------------
+# Abilities the gate needs
+# ---------------------------------------------------------------------------
+# Only one ability is granted, and it maps to one call:
+#
+#   pathspace   resmgr_attach()/secpol_resmgr_attach() publishing a name in the
+#               path space (abilities reference: "register names in the path space by
+#               calling resmgr_attach()").
+#
+# Deliberately absent, each for a reason:
+#
+#   io          no device access: frames arrive over IPC, never from a driver.
+#   interrupt   no InterruptAttach*(): the gate is a message server.
+#   mem_phys    no mmap_device_memory()/mmap_device_io().
+#   priority    the gate runs one thread at SCHED_FIFO 63. The abilities reference
+#               defines `priority` as the ability to go *above* the unprivileged
+#               maximum, which is usually 63, so setting 63 needs no grant
+#               (docs/ARCHITECTURE.md §6.2). If procnto is later started with a lower
+#               -P, add `priority` here in the same statement rather than raising -P.
+#   spawn/exec  nothing is started after boot; a compromised gate cannot become a shell.
+#   settypeid   a compromised gate cannot relabel itself or its children.
+#   mac_policy  a compromised gate cannot replace this policy.
+allow sg_gate_t self:ability { pathspace };
 
-    /* ===================================================================== */
-    /* Type: infotainment — untrusted producer of CAN frames                  */
-    /* ===================================================================== */
-    /*
-     * This is the confined-by-design partition. It may produce frames and it
-     * may do nothing else that reaches safety-relevant state.
-     */
-    type infotainment {
-        procmgr {
-            /*
-             * The frame producer needs its own path space for its UI socket and
-             * needs to run its own processes: that is its own business and is
-             * not a safety grant.
-             */
-            allow PROCMGR_AID_PATHSPACE;
-            allow PROCMGR_AID_SPAWN;
-            allow PROCMGR_AID_EXEC;
+# ---------------------------------------------------------------------------
+# Abilities the producers need
+# ---------------------------------------------------------------------------
+# None. A producer opens a path that already exists and writes to it; neither the
+# `public_channel` ability (creating a channel without _NTO_CHF_PRIVATE) nor
+# `channel_connect` (the ability form of the connect rule above) is required, because
+# the connect rule is stated as a rule. Leaving this list empty is the point: the
+# infotainment partition is a writer and nothing else.
 
-            /*
-             * Never granted: priority (a spinning infotainment process must not
-             * be able to starve the gate), interrupts, physical memory, net
-             * administration, or identity changes.
-             */
-            deny PROCMGR_AID_PRIORITY;
-            deny PROCMGR_AID_INTERRUPT;
-            deny PROCMGR_AID_MEM_PHYS;
-            deny PROCMGR_AID_NET;
-            deny PROCMGR_AID_SETUID;
-            deny PROCMGR_AID_SETGID;
-            deny PROCMGR_AID_CHROOT;
-            deny PROCMGR_AID_TRACE;
-            deny PROCMGR_AID_DEBUG;
-        }
-
-        class {
-            /*
-             * Write and connect only. `devctl` is deliberately NOT here: the
-             * policy-load / latch / stats channel is the operator's, and giving
-             * it to infotainment would let a compromised display replace the
-             * enforcement policy it is supposed to be checked by.
-             */
-            allow connect;
-            allow write;
-            deny  devctl;
-            deny  read;
-            deny  mmap;
-        }
-
-        /*
-         * The one path this type may touch: the gate's write side. Note the
-         * grant is `write` only — a read on /dev/can-gate would expose the
-         * telemetry of other producers (and the node is write-only anyway).
-         */
-        allow path "/dev/can-gate" {
-            write;
-        }
-
-        /* The UI's own assets and socket, so the demo partition stays usable. */
-        allow path "/var/lib/infotainment/**" {
-            read;
-            write;
-        }
-
-        /*
-         * Explicit deny for everything else. This is the rule that makes the
-         * demonstration legible: a compromised infotainment process that tries
-         * to open /etc/sealed-sdv/active.sealed, /dev/ham, another driver, or a
-         * network endpoint gets EACCES from the policy layer before the request
-         * ever reaches a driver.
-         */
-        deny path "/**";
-    }
-
-    /* ===================================================================== */
-    /* Type: operator — the only type allowed to issue devctl(2)              */
-    /* ===================================================================== */
-    /*
-     * The sealed-gate-cli/test harness runs as this type on the target: it
-     * loads sealed policies, reads stats, latches and clears the latch.
-     */
-    type operator {
-        procmgr {
-            allow PROCMGR_AID_PATHSPACE;
-            allow PROCMGR_AID_SPAWN;
-            allow PROCMGR_AID_EXEC;
-
-            /* Reading /etc/sealed-sdv requires ordinary file I/O. */
-            allow PROCMGR_AID_IO;
-
-            /* Explicitly not: the operator must not be able to raise its own
-             * priority above the gate, attach interrupts, or reach the network. */
-            deny PROCMGR_AID_PRIORITY;
-            deny PROCMGR_AID_INTERRUPT;
-            deny PROCMGR_AID_MEM_PHYS;
-            deny PROCMGR_AID_NET;
-            deny PROCMGR_AID_SETUID;
-            deny PROCMGR_AID_SETGID;
-            deny PROCMGR_AID_TRACE;
-            deny PROCMGR_AID_DEBUG;
-        }
-
-        class {
-            /* Full client access to the gate: devctl is the operator channel. */
-            allow connect;
-            allow write;
-            allow devctl;
-            allow read;   /* devctl replies / stats reads                    */
-            deny  mmap;
-        }
-
-        allow path "/dev/can-gate" {
-            read;
-            write;
-            devctl;
-        }
-
-        /* The operator owns the sealed policy store and the key material. */
-        allow path "/etc/sealed-sdv/**" {
-            read;
-            write;
-        }
-
-        allow path "/var/log/sealed-sdv/**" {
-            read;
-            write;
-        }
-
-        deny path "/**";
-    }
-
-    /*
-     * =====================================================================
-     * Explicit cross-type denies
-     * =====================================================================
-     * Restated at policy scope, independently of the per-type catch-all above,
-     * because these two statements are the security claim of the whole demo:
-     *
-     *   1. infotainment may never issue devctl to the gate — it cannot load,
-     *      replace, inspect or latch the enforcement policy.
-     *   2. infotainment may never read the gate — it cannot observe the
-     *      decisions taken on other producers' frames.
-     *
-     * Everything else infotainment might try is already covered by its
-     * `deny path "/**"`.
-     */
-    deny infotainment -> "/dev/can-gate" {
-        devctl;
-        read;
-    }
-
-    /*
-     * The gate may not be opened by anything that is not one of the three types
-     * above (i.e. an unlabelled process falls back to its default type and does
-     * not get the write grant).
-     */
-    deny unauth -> "/dev/can-gate" {
-        read;
-        write;
-        devctl;
-    }
-}
+# ---------------------------------------------------------------------------
+# Limits of this file — read before quoting it
+# ---------------------------------------------------------------------------
+# 1. Compiled, not enforced. secpolcompile accepts this file on its own (see the
+#    STATUS note at the top), but the policy that ships is the *merged* one from
+#    the learning run, and that file is the one that has to compile and boot. No
+#    enforcement claim is made until T4 runs.
+# 2. File access is not governed here. That the gate may read its pinned key and its
+#    boot policy (/etc/sealed-sdv/**) is a filesystem-permission question plus, if
+#    wanted, a `mount_point` rule; secpol abilities do not decide it.
+# 3. HAM is not governed here. sg-ham-arm [C5] connects to the HAM channel owned by
+#    another process; that needs an allow rule in the bootable policy, which comes from
+#    the learning run (T4) together with the rest of the system (sshd, networking, the
+#    login shell's settypeid for the four types above). See secpol/README.md §3.
+# 4. Same-path producers are not separated; see the HONEST LIMIT note above.

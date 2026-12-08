@@ -26,6 +26,11 @@
  * the real <sys/iofunc.h> provides the full definition. */
 struct _iofunc_ocb;
 
+/* RESMGR_HANDLE_T is `iofunc_attr_t` (see neutrino.h), which <sys/iofunc.h>
+ * defines AFTER this header. Declare the tag so the connect prototypes can name
+ * it without re-ordering the includes the real SDP uses. */
+typedef struct _iofunc_attr iofunc_attr_t;
+
 /* ------------------------------------------------------------------------- */
 /* Constants                                                                  */
 /* ------------------------------------------------------------------------- */
@@ -85,6 +90,15 @@ typedef struct _resmgr_context {
     unsigned  reserved[2];
 } resmgr_context_t;
 
+/* The O_* access bits the driver tests. Real <fcntl.h> defines them; these are
+ * the same values and are only used by the host shim. */
+#ifndef _IO_FLAG_RD
+#  define _IO_FLAG_RD 0x0001u
+#endif
+#ifndef _IO_FLAG_WR
+#  define _IO_FLAG_WR 0x0002u
+#endif
+
 typedef union {
     struct _io_open {
         uint16_t type;
@@ -92,6 +106,26 @@ typedef union {
         uint32_t mode;
         uint32_t extralen;
     } i;
+    /* VERIFIED against real <sys/iomsg.h>: io_open_t is a union whose
+     * _io_connect member carries the open request, with `ioflag` holding
+     * _IO_FLAG_* and `mode` holding S_IF*. The stub used to put `mode` in the
+     * `.i` member, so the host build could not see the access flags the target
+     * build can (C11 needs them in io_open). */
+    struct _io_connect {
+        uint16_t type;
+        uint16_t subtype;
+        uint32_t file_type;
+        uint16_t reply_max;
+        uint16_t entry_max;
+        uint32_t reserved;
+        uint32_t handle;
+        uint32_t ioflag;
+        uint32_t mode;
+        uint16_t sflag;
+        uint16_t access;
+        uint16_t dirfd;
+        uint16_t reserved2;
+    } connect;
     struct _io_open_reply {
         uint32_t zero;
         uint32_t otid; /* SHIM-ONLY placeholder for the open reply header */
@@ -180,7 +214,11 @@ typedef union _io_rename_extra {
 
 typedef struct _resmgr_connect_funcs {
     unsigned nfuncs;
-    int (*open)(resmgr_context_t *, io_open_t *, RESMGR_OCB_T *, void *);
+    /* VERIFIED against real <sys/resmgr.h>: the connect `open` slot takes
+     * RESMGR_HANDLE_T (the iofunc_attr_t), NOT the OCB. The stub had OCB here,
+     * which is why the host build disagreed with the target about the handler
+     * signature. */
+    int (*open)(resmgr_context_t *, io_open_t *, RESMGR_HANDLE_T *, void *);
     int (*unlink)(resmgr_context_t *, io_unlink_t *, RESMGR_HANDLE_T *, void *);
     int (*rename)(resmgr_context_t *, io_rename_t *, RESMGR_HANDLE_T *,
                   io_rename_extra_t *);

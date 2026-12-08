@@ -48,6 +48,15 @@ enum secpol_get_permission_flags_e {
     SECPOL_GET_PERMISSION_NONE = 0
 };
 
+/* Flags for secpol_open(), VERIFIED against the real <secpol/secpol.h>:
+ *   secpol_open(const char *path__, uint32_t flags__)
+ * Pass NULL + SECPOL_USE_AS_DEFAULT so every process shares one policy file
+ * instead of each opening it separately. */
+enum secpol_open_flags_e {
+    SECPOL_OPEN_NONE = 0,
+    SECPOL_USE_AS_DEFAULT = 1
+};
+
 /* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_resmgr_attach.html
  * int secpol_resmgr_attach(secpol_file_t *handle, struct _dispatch *dpp,
  *                          struct _resmgr_attr *attr, const char *path,
@@ -90,8 +99,8 @@ int secpol_check_permission(const void *info, uint32_t otype,
 uint32_t secpol_type_id(void);
 
 /* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_open.html
- * secpol_file_t *secpol_open(const char *path); — NULL for the default file. */
-secpol_file_t *secpol_open(const char *path);
-int secpol_close(secpol_file_t *handle);
+ * secpol_file_t *secpol_open(const char *path, uint32_t flags); — NULL for the default file. */
+secpol_file_t *secpol_open(const char *path, uint32_t flags);
+void secpol_close(secpol_file_t *handle);
 
 #endif /* SG_QNX_STUB_SECPOL_SECPOL_H */
