@@ -81,9 +81,9 @@ The patterns are listed by `python3 verify_claims.py --list-rules`.
 
 ## 4. Honest statement of what has and has not run
 
-As of the last commit on `main`:
+As of the submission commit on `main`:
 
-**Has run, on this MacBook, natively:**
+**Has run on the host (macOS), natively:**
 
 * The complete C gateway logic (`sg_gate.c`, `sg_vm.c`, the crypto stack) and the
   `sgate` host CLI.
@@ -92,20 +92,32 @@ As of the last commit on `main`:
   report.
 * The adversarial suite (`sabotage.py`) and the unit suites.
 
+**Has run with the QNX SDP 8.0 and on a QEMU QNX 8.0 `aarch64le` target:**
+
+* `qcc -Vgcc_ntoaarch64le` cross-build of `can-gate`, `sgctl`, `sgsend` and
+  `sg-ham-arm` (`eval.sh` → `t1:*`).
+* `secpolcompile` accepting `secpol/gate.pol` and rejecting the previous invented
+  grammar (`eval.sh` → `secpol:compiles`).
+* On target: `resmgr` attachment of all three nodes, `SCHED_FIFO` dispatch,
+  `devctl` policy load, path-based sender identity, verify-then-swap on a
+  rejected load, and the last-known-good restart (started by hand).
+
 **Has NOT run, and is not claimed:**
 
-* `qcc -Vgcc_ntoaarch64le` cross-compilation (no QNX SDP 8.0 available; Docker
-  daemon stopped on this host).
-* Execution on QNX 8.0 `aarch64le` in QEMU.
-* `secpol` enforcement, `ham` restart, or `resmgr` attachment on a real target.
+* An end-to-end restart driven by `ham` (target test T3).
+* The `secpol` DENY path (target test T4). The binding ran on target with no
+  policy in the IFS, where permission lookups are pass-through.
 
 `qnx_build.sh` exits 0 with an explicit `SKIPPED` line whenever the toolchain
-is unusable, so the missing step is visible in the build log rather than
-silently assumed. `README.md` §"Evidence of QNX Use" marks each target-side
-claim as `pending target verification` until it has been executed, and the exact
-remaining commands are listed there.
+is unusable, so a missing SDP is visible in the build log rather than silently
+assumed. `README.md` §"Evidence of QNX Use" gives the status of each
+target-side claim and says which ones are still pending.
 
 ### Docker Desktop readiness, verified 2026-12-07
+
+(Kept as a record. The blockers listed at the end of this subsection were
+resolved when the licensed SDP 8.0 was installed as the local-only image
+`qnx-sdp:8.0`.)
 
 Docker Desktop `29.2.1` is running on this host with a `linux/aarch64` engine,
 and `linux/amd64` emulation is confirmed working, which is what the SDP needs
@@ -145,17 +157,16 @@ Still genuine blockers, and *not* worked around by fabricating anything:
 
 In order, each turning one "pending" label into evidence:
 
-1. `qcc -Vgcc_ntoaarch64le` build of `c_gateway` → `can-gate` ELF
-   (`readelf -h` header captured to `docs/evidence/`).
-2. Boot `mkqnximage --type=qemu --arch=aarch64le` under
-   `qemu-system-aarch64`, copy `can-gate` in, confirm `/dev/can-gate` attaches
-   and `pidin` shows the process.
-3. Run the same generated frame stream against the target and diff the
-   telemetry against the host run — the determinism claim becomes visible.
+1. ~~`qcc -Vgcc_ntoaarch64le` build of `c_gateway` → `can-gate` ELF.~~ Done (T1).
+2. ~~Boot `mkqnximage --type=qemu --arch=aarch64le` under
+   `qemu-system-aarch64`, copy `can-gate` in, confirm `/dev/can-gate` attaches.~~
+   Done (T2).
+3. ~~Run the same frames against the target and compare the telemetry with the
+   host run.~~ Done: same verdicts, rules and policy hash.
 4. `kill -9` the gateway, confirm `ham` restarts it, confirm it comes up
-   latched (frames blocked, not passed).
-5. Compile `secpol/gate.pol`, install it, and show the untrusted client being
-   denied a resource it can reach without the policy.
+   latched (frames blocked, not passed). Open (T3).
+5. Build `secpol/gate.pol` into the IFS and show the untrusted client being
+   denied a resource it can reach without the policy. Open (T4).
 
 Until each of those has run, the corresponding claim stays labelled pending.
 That is the whole point of §4.

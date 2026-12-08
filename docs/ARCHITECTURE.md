@@ -4,6 +4,11 @@ Status: describes `main` **after** `docs/INTEGRATION_PLAN.md`. Written 2026-12-0
 `main` at `818af68`. Byte-level formats are in `docs/CONTRACTS.md`; the licence argument is in `docs/COMPLIANCE.md`
 and the audit in `docs/COMPLIANCE_4_6_I.md`.
 
+> **Status update.** This design was written before the target work. Every **[Cn]** item below is now merged on
+> `main`, and the gateway has run on a QEMU QNX 8.0 `aarch64le` target (T1 cross-build, T2 run). T3 (end-to-end HAM
+> restart) and T4 (secpol DENY path) are still open. The tags below record where each mechanism came from; the
+> current verification status of each claim is the "Evidence of QNX Use" table in `README.md`.
+
 ## 0. How to read this file
 
 Every statement about the system carries one tag. Untagged sentences are design rationale.

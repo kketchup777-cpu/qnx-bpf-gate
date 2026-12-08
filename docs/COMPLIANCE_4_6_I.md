@@ -233,10 +233,10 @@ Over the tracked text files of main (excluding this branch's docs), the script r
   R0 forbids publishing any measured time. Fix: drop the parenthesis (C12).
 - **11 lines that describe prohibitions** in `docs/COMPLIANCE.md`, `README.md:174` and `.pipi/goals/…`, for example
   "no kernel latency figures" (quoted). Fix: add `(quoted)` to each line (C12); `(quoted)` does not use up `verify_claims.py`'s 12-line exemption budget, and stop tracking
-  `.pipi/` or mark it.
+  `.pipi/` or mark it. (Done: `.pipi/` is no longer tracked and is in `.gitignore`.)
 
-Over this branch's docs (`ARCHITECTURE.md`, `INTEGRATION_PLAN.md`, `CODELAB.md`, `COMPLIANCE_4_6_I.md`,
-`RUBRIC_CHECKLIST.md`) the script reports 0 violations; exempt lines are `[C]` values and quotations.
+Over this branch's docs (`ARCHITECTURE.md`, `INTEGRATION_PLAN.md`, `CODELAB.md`, `COMPLIANCE_4_6_I.md`, and an
+internal rubric checklist that has since moved out of the public repository) the script reports 0 violations; exempt lines are `[C]` values and quotations.
 
 Known blind spots. The patterns cannot see these, so a person must:
 

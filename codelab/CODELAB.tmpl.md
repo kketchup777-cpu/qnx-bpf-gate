@@ -7,7 +7,7 @@ platforms: QEMU
 published: 2026-12-13
 featured: false
 status: draft
-authors: <author>
+authors: kketchup777-cpu
 feedback_link: https://github.com/qnx/codelabs/issues
 
 
@@ -15,8 +15,8 @@ feedback_link: https://github.com/qnx/codelabs/issues
 
 <!-- DRAFT NOTE (remove before the PR leaves draft): every expected-output block for commands run ON THE TARGET
      was predicted from host runs of the same gate_core.c, not captured on QNX. Compile with qcc, run each step,
-     and paste the real output. Host-side blocks are checked by codelab/test.sh in the qnx-bpf-gate repository.
-     Fill in `authors:` and the repository URL before opening the PR. -->
+     and paste the real output. Host-side blocks are checked by codelab/test.sh in the qnx-bpf-gate repository
+     (https://github.com/kketchup777-cpu/qnx-bpf-gate). -->
 
 ## Overview
 Duration: 3:00
@@ -727,6 +727,6 @@ Where to take it next:
 - **Upstream.** Send the uBPF fix to `iovisor/ubpf`, and package uBPF in
   [qnx-ports/build-files](https://github.com/qnx-ports/build-files).
 
-The full project, Sealed-SDV, is at `<repository URL>`. It adds Ed25519-signed policies with SBOM attestations, a
+The full project, Sealed-SDV, is at <https://github.com/kketchup777-cpu/qnx-bpf-gate>. It adds Ed25519-signed policies with SBOM attestations, a
 static verifier that refuses loops before a policy ever runs, a latched safe state, and a tool that generates
 steering and throttle attack traffic to test a policy against.

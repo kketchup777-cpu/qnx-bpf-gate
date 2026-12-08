@@ -46,7 +46,7 @@ our own gateway. See [Evidence of QNX Use](#evidence-of-qnx-use) and
 ## Quick start (macOS or Linux)
 
 ```bash
-git clone <repo> && cd qnx-bpf-gate
+git clone https://github.com/kketchup777-cpu/qnx-bpf-gate.git && cd qnx-bpf-gate
 ./eval.sh                     # clean build + unit suites + e2e + every sabotage case
 ```
 
@@ -113,7 +113,9 @@ c_gateway/qnx_stub/     host-only syntax shims (never used in a QNX build)
 rust_cli/               sealed-gate-cli — keys, spec compiler, SBOM, attacks, view, --html
 dbc/                    synthetic DBC + two reference policy specs
 secpol/                 QNX security policy + install instructions
-docs/                   ARCHITECTURE, CONTRACTS, COMPLIANCE, AI_DISCLOSURE
+docs/                   ARCHITECTURE, CONTRACTS, COMPLIANCE, AI_DISCLOSURE, CODELAB, DEMO
+codelab/                sources the codelab is rendered from + its host self-test
+SUBMISSION.md           Devpost form answers
 eval.sh                 the frozen verification gate
 sabotage.py             adversarial fault-injection cases (every layer)
 verify_claims.py        §4.6(i) language + metric-provenance gate
@@ -160,9 +162,13 @@ and its actual verification status.
 | Ed25519 / SHA-256 policy provenance | `c_gateway/src/sg_ed25519.c`, `sg_sign.c` | **verified on host** (RFC 8032 + FIPS vectors) |
 | Fail-safe latch, counter integrity | `c_gateway/src/sg_gate.c` | **verified on host** (sabotage gate cases) |
 
-Target logs live outside the repository at `projects/qnx/target-logs/`; the SDP
-image, the generated IFS, the signed binaries and the SSH key are never
-committed (`.gitignore` covers all four).
+The raw target logs are kept out of git, together with everything else that
+came from the target run: the SDP image, the generated IFS, the cross-built
+binaries and the SSH key (`.gitignore` covers all of them), because the IFS and
+binaries contain licensed QNX material. Anyone with a QNX SDP 8.0 licence can
+produce the same logs with `./qnx_build.sh` and a QEMU QNX 8.0 `aarch64le`
+image, following the steps below. `SUBMISSION.md` and `docs/DEMO.md` quote the
+relevant gateway lines from those logs verbatim.
 
 Reproduce the target run:
 

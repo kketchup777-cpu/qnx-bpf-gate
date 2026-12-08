@@ -38,3 +38,8 @@ id_ed25519*
 *.o
 *.a
 tailout.txt
+
+# Agent harness state (goal files, workflow stages): local only, never published
+.pipi/
+# Generated from docs/DEMO.md for the demo-video tool; never committed
+docs/demo.storyboard.yaml
