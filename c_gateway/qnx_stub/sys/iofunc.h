@@ -33,7 +33,7 @@ typedef struct _sg_stub_timespec {
     int64_t tv_nsec;
 } sg_stub_timespec_t;
 
-/* VERIFIED at T1 against the real <sys/iofunc.h>:
+/* Mount fields in SDP 8.0 <sys/iofunc.h>:
  * { flags, conf, dev, blocksize, funcs, power, size, ext_flags, timeres,
  *   reserved[4] }. There is no `pathconf` member, and `dev` is a dev_t (an
  * integer), not a void*. */
@@ -73,11 +73,11 @@ struct _iofunc_attr {
 
 /* The library's own OCB. A driver that extends the OCB sets RESMGR_OCB_T to its
  * own struct, embeds this as the first member, and supplies
- * iofunc_ocb_calloc/iofunc_ocb_free. The gate does NOT extend it (C1 removed the
- * extension when the write()-based arming path went away); it uses this one
- * as-is and reads ->attr to identify the node a frame arrived on (C7). */
+ * iofunc_ocb_calloc/iofunc_ocb_free. The gate uses the library OCB as-is and
+ * reads ->attr to identify the node a frame arrived on. */
 typedef struct _iofunc_ocb {
     iofunc_attr_t *attr;
+    int32_t        ioflag;   /* _IO_FLAG_* from the successful open */
     uint32_t       flags;
     uint32_t       key;
     int64_t        offset;
@@ -172,19 +172,13 @@ int iofunc_umount_default(resmgr_context_t *ctp, io_unlink_t *msg,
 /* I/O-table helpers                                                          */
 /* ------------------------------------------------------------------------- */
 
-/* Cheap write pre-flight: rejects non-writable handles and exposes nbytes.
- * Returns 0 to continue, or a negative errno the caller returns directly.
- *
- * Note the OCB parameter type: QNX 8.0 declares these with RESMGR_OCB_T, the
- * driver-overridable type, NOT with iofunc_ocb_t (which is only the struct a
- * driver embeds as its first member). Using iofunc_ocb_t here would make the
- * real headers' prototypes incompatible with ours. */
+/* Return EOK or the error to return to the writer. */
 /* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_write_verify.html */
 int iofunc_write_verify(resmgr_context_t *ctp, io_write_t *msg,
-                        RESMGR_OCB_T *ocb);
+                        iofunc_ocb_t *ocb, int *nonblock);
 
-/* iofunc's own reply for a completed write (not used for the gate's frame
- * path, which replies with telemetry JSON instead). */
+/* Default write handler. The gate's frame handler logs telemetry separately
+ * and returns the number of bytes written. */
 int iofunc_write_default(resmgr_context_t *ctp, io_write_t *msg,
                          RESMGR_OCB_T *ocb);
 
@@ -197,9 +191,7 @@ int iofunc_devctl_default(resmgr_context_t *ctp, io_devctl_t *msg,
 /* Reply helpers                                                              */
 /* ------------------------------------------------------------------------- */
 
-/* There is NO iofunc_write_reply() in QNX 8.0. Verified at T2 against the real
- * <sys/iofunc.h>: the stub had invented it, and using it failed the target
- * build. The documented write() reply idiom is
+/* For a completed write, the QNX 8.0 reply idiom is
  *     _IO_SET_WRITE_NBYTES(ctp, nbytes); return _RESMGR_NPARTS(0);
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/i/iofunc_write_default.html */
 int iofunc_write_short(resmgr_context_t *ctp);

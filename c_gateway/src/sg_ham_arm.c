@@ -2,8 +2,6 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Integration plan C5 (defect D5).
- *
  * Usage:  sg-ham-arm PID "FULL RESTART COMMAND LINE"
  *
  * What it does, in exactly the documented order:
@@ -45,8 +43,7 @@
 #elif defined(SG_QNX_STATIC_CHECK)
 #  include "../qnx_stub/ha/ham.h"
 #else
-/* Host build with neither mode: emit nothing so the file still compiles as an
- * empty translation unit, which keeps -Wmissing-prototypes quiet. */
+/* A standalone host build prints a target-only diagnostic. */
 #  define SG_HAM_ARM_INERT 1
 #endif
 

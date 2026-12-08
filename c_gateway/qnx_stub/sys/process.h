@@ -2,9 +2,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * HOST-ONLY SHIM. The real QNX 8.0 <sys/process.h> declares the process-control
- * helpers. Verified at T1: on this SDP, getpid() lives here and NOT in
- * <process.h> or <unistd.h>, which is why the driver's include was wrong.
+ * HOST-ONLY SHIM for the process identifiers declared by QNX SDP 8.0
+ * in <sys/process.h>.
  *
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/g/getpid.html
  */

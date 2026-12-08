@@ -57,7 +57,7 @@ int sg_program_load(const uint8_t *blob, size_t len, sg_program_t *out);
 /* Stage 2: static verification. Returns enum sg_verify_status.
  * Must be called after a successful sg_program_load() on the same handle.
  *
- * Integration plan C8 (fuel bound): the verifier also computes the LONGEST
+ * The verifier computes the longest
  * execution path through the control-flow graph and refuses the program when
  * that exceeds `budget`. Backward jumps are already rejected, so the CFG is a
  * DAG and the longest path is a sound upper bound on instructions executed --
@@ -66,9 +66,8 @@ int sg_program_load(const uint8_t *blob, size_t len, sg_program_t *out);
  * check stays as defence in depth against a handle that skipped verification. */
 int sg_program_verify(const sg_program_t *prog);
 
-/* Longest path length found by the last successful sg_program_verify(), in
- * instructions, or 0 when the verifier has not run on this handle. Exposed so
- * the compiler/CLI can print "max path N of budget B" (C8 acceptance). */
+/* Most recently computed longest path, in instructions, or 0 before the first
+ * path calculation. This is verifier-wide scratch state, not a per-handle value. */
 uint32_t sg_program_max_path(const sg_program_t *prog);
 
 /* Stage 3: execute against one CAN frame.
@@ -79,7 +78,7 @@ uint32_t sg_program_max_path(const sg_program_t *prog);
 int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
                sg_vm_result_t *res);
 
-/* C7: the same interpreter, told which ingress port the frame arrived on.
+/* Execute a frame with a known ingress port.
  * `ingress` is returned by helper SG_HELPER_INGRESS and is never derived from
  * frame contents, so it cannot be forged by whoever wrote the bytes.
  *

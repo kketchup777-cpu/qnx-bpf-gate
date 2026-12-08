@@ -3,8 +3,7 @@
 
 SPDX-License-Identifier: Apache-2.0
 
-This file is orchestrator-owned and deliberately independent of both
-implementations:
+This generator is independent of the C and Rust implementations:
 
   * SHA-256 / SHA-512 / CRC-32 vectors come from FIPS 180-4 and IEEE 802.3 and
     are computed here with CPython's hashlib/zlib, then pinned in the JSON.

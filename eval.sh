@@ -3,17 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # This script is the single source of truth for "does this project work".
-# It is deterministic: no clocks, no network, no docker, no QNX SDK required.
-# Astra/DeepSeek workers must be able to climb this script's output without
-# ambiguity, so every check prints a machine-readable PASS/FAIL line and the
-# script exits non-zero if ANY check fails.
+# The host checks need no QNX SDK; optional checks report missing prerequisites.
+# Every check prints a machine-readable PASS/FAIL line and the script exits
+# non-zero if ANY check fails, so a contributor (or a CI job) can read the
+# result unambiguously from a single line.
 #
 #   ./eval.sh            full suite, human + machine readable
-#   ./eval.sh --quick    skip the slow (million-byte) crypto cases
-#   ./eval.sh --no-rust  C-only run (Rust slice missing/in flight)
+#   ./eval.sh --quick    use a smaller frame flood in the sabotage suite
+#   ./eval.sh --no-rust  run without the Rust CLI
 #
 # Compliance: every count printed here is a functional pass/fail count of OUR
-# OWN gateway and its test cases. Nothing in this file measures, timcares or
+# OWN gateway and its test cases. Nothing in this file measures, times or
 # compares QNX-provided software. See docs/COMPLIANCE.md.
 
 set -uo pipefail
@@ -65,7 +65,7 @@ check() {
 # check_that <name> <shell snippet>   -> PASS when the snippet exits 0
 check_that() {
   local name="$1"; shift
-  check "$name" bash -c "$*"
+  check "$name" bash -o pipefail -c "$1"
 }
 
 skip() {
@@ -83,7 +83,7 @@ if ! command -v "$CC_BIN" >/dev/null 2>&1; then
   echo "eval.sh: no C compiler ($CC_BIN) on PATH" >&2
   exit 2
 fi
-printf 'INFO  cc=%s\n' "$("$CC_BIN" --version 2>&1 | head -1)"
+printf 'INFO  cc=%s\n' "$("$CC_BIN" --version 2>&1 | sed -n '1p')"
 CARGO_BIN=""
 if [ "$DO_RUST" = 1 ]; then
   CARGO_BIN="$(command -v cargo 2>/dev/null || true)"
@@ -102,26 +102,20 @@ command -v python3 >/dev/null 2>&1 && \
 # ---------------------------------------------------------------------------
 section "1. clean rebuild of the C gateway (host mode)"
 # ---------------------------------------------------------------------------
-check_that "c:clean-build" "make -s clean >/dev/null 2>&1 || true; make -s host lib 2>&1"
+check_that "c:clean-build" "make -s clean && make -s host lib"
 check_that "c:no-warnings" \
-  "make -s host lib 2>&1 | grep -q 'warning:' && exit 1 || exit 0"
+  "grep 'warning:' '$LOGDIR/c_clean-build.log'; test \$? -eq 1"
 check_that "c:binary-exists" "test -x $BUILD/sgate"
 check_that "c:libsgate-exists" "test -f $BUILD/libsgate.a"
 
 # QNX-only source must at least parse as C99 on this host (no SDP needed).
 check_that "c:qnx-source-parses" "make -s qnx-static 2>&1"
 
-# C11: the secpol capability set is a REAL comparison, not a skip. One lint owns
-# this join (tests/host/lint_secpol_class.sh, section 7b) so the two halves of
-# the merge cannot disagree about which check is authoritative.
-
-# C12 / §4.6(i): the audit must find ZERO violations over every tracked text
-# file, and its own adversarial self-test must pass (proving the audit still
-# catches a planted claim rather than having quietly stopped matching).
+# Audit published text and verify the audit against planted claims.
 check_that "compliance:no-4.6(i)-violations" \
   "bash tests/host/audit_4_6_i.sh"
 check_that "compliance:audit-self-test" \
-  "bash tests/host/audit_4_6_i.test.sh 2>&1 | grep -q '0 failure'"
+  "bash tests/host/audit_4_6_i.test.sh 2>&1 | grep -Fx 'audit_4_6_i self-test: 0 failure(s)'"
 
 # sg_gate.c must stay OS-free: no stdio/unistd includes may creep in.
 check_that "c:gate-core-os-free" \
@@ -139,7 +133,7 @@ for t in test_crypto test_vm test_gate test_frames test_conformance; do
   fi
 done
 
-# C4 acceptance: sgsend --dry-run must encode frames exactly as sgate sim's
+# sgsend --dry-run must encode frames exactly as sgate sim's
 # parser does, so the host demo describes what the target actually sends.
 mkdir -p "$BUILD/parity"
 if [ -x "$BUILD/test_send_parity" ] && [ -x "$BUILD/sgsend" ]; then
@@ -154,7 +148,7 @@ section "3. gateway selftest + determinism"
 # ---------------------------------------------------------------------------
 check_that "c:sgate-selftest" "./$BUILD/sgate selftest"
 check_that "c:selftest-no-fail-line" \
-  "./$BUILD/sgate selftest 2>&1 | grep -qv 'FAIL'"
+  "grep 'FAIL' '$LOGDIR/c_sgate-selftest.log'; test \$? -eq 1"
 
 # ---------------------------------------------------------------------------
 section "4. Rust host CLI (zero external crates)"
@@ -207,17 +201,18 @@ if [ -x "$CLI" ]; then
        > $E2E/sim.out 2>&1"
   check_that "e2e:sim-summary-present" "grep -q '^SUMMARY ' $E2E/sim.out"
   check_that "e2e:telemetry-not-empty" "test -s $E2E/telemetry.jsonl"
-  # C9's restart tests need a REAL sealed envelope, and C has no signer by
+  # The restart tests need a real sealed envelope, and C has no signer by
   # design, so test_gate is re-run here with the e2e directory it can read.
   check_that "c:test_gate-restart" "./$BUILD/test_gate $E2E 2>&1"
-  # C8: the verifier proves the longest path fits the budget, and the summary
+  # The verifier proves the longest path fits the budget, and the summary
   # reports it, so an operator can see the margin rather than trust a claim.
   check_that "e2e:sim-reports-fuel-bound" \
     "grep -q '\"maxpath\":' $E2E/sim.out && grep -q '\"budget\":' $E2E/sim.out"
   check_that "e2e:fuel-bound-within-budget" \
     "awk -F'[\":,]' '/^SUMMARY /{for(i=1;i<=NF;i++){if(\$i==\"maxpath\")m=\$(i+2);if(\$i==\"budget\")b=\$(i+2)}}END{exit !(m>0 && b>0 && m<=b)}' $E2E/sim.out"
   check_that "e2e:fuel-bound-rejects-tight-budget" \
-    "'$CLI' compile --spec $WORK/tight.spec --key $E2E/dev.priv --out $WORK/tight.sealed 2>&1 | grep -q 'cannot cover'"
+    "'$CLI' compile --spec $WORK/tight.spec --key $E2E/dev.priv --out $WORK/tight.sealed \
+       > $WORK/tight.log 2>&1; test \$? -eq 1 && grep 'cannot cover' $WORK/tight.log"
   check_that "e2e:view-report" \
     "'$CLI' view --telemetry $E2E/telemetry.jsonl --once --json $E2E/report.json"
   check_that "e2e:report-has-counts" \
@@ -230,8 +225,8 @@ if [ -x "$CLI" ]; then
        --summary > $E2E/sim2.out 2>&1 && \
      cmp -s $E2E/telemetry.jsonl $E2E/telemetry2.jsonl"
   check_that "e2e:deterministic-summary" \
-    "grep '^SUMMARY ' $E2E/sim.out > $E2E/a.txt; \
-     grep '^SUMMARY ' $E2E/sim2.out > $E2E/b.txt; \
+    "grep '^SUMMARY ' $E2E/sim.out > $E2E/a.txt && \
+     grep '^SUMMARY ' $E2E/sim2.out > $E2E/b.txt && \
      test -s $E2E/a.txt && cmp -s $E2E/a.txt $E2E/b.txt"
 
   # A valid policy must actually let legitimate frames through, i.e. the gate
@@ -248,7 +243,7 @@ if [ -x "$CLI" ]; then
        --summary > $E2E/sim_lock.out 2>&1"
 
   # -------------------------------------------------------------------------
-  # C10: the dashboard. `view --html` must produce one self-contained file that
+  # `view --html` must produce one self-contained file that
   # passes the 4.6(i) audit, and the renderer's structure must match the
   # telemetry it was given.
   # -------------------------------------------------------------------------
@@ -257,7 +252,7 @@ if [ -x "$CLI" ]; then
   check_that "dash:render" \
     "'$CLI' view --telemetry fixtures/dashboard/golden-telemetry.jsonl \
        --html $DASH/dashboard.html --spec dbc/policies/steer_guard.spec \
-       --evidence 'RESULT pass=48 fail=0 (eval.sh --quick)'"
+       --evidence 'Synthetic dashboard fixture'"
   check_that "dash:one-file" "test -s $DASH/dashboard.html"
   check_that "dash:no-external-assets" \
     "! grep -qiE '<script|<link|src=|\.css\"|https?://' $DASH/dashboard.html"
@@ -278,7 +273,9 @@ if [ -x "$CLI" ]; then
     "'$CLI' view --telemetry $E2E/telemetry.jsonl --html $DASH/live.html \
        --spec dbc/policies/steer_guard.spec && \
      tests/host/audit_4_6_i.sh $DASH/live.html && \
-     grep -q 'frames (sequence)' $DASH/live.html"
+     grep -q 'frames (sequence)' $DASH/live.html && \
+     grep -qE 'data-rail-stops=\"[1-9][0-9]*\"' $DASH/live.html && \
+     grep -qE 'data-delivered=\"[1-9][0-9]*\"' $DASH/live.html"
 
   # SBOM + manifest, and their hashes must be stable across runs.
   check_that "e2e:sbom-generate" \
@@ -293,13 +290,17 @@ if [ -x "$CLI" ]; then
 else
   for n in keygen compile-steer-guard verify-steer-guard compile-lockdown \
            attack-generate c-gateway-consumes-rust-frame sim-summary-present \
-           telemetry-not-empty view-report report-has-counts \
+           telemetry-not-empty sim-reports-fuel-bound fuel-bound-within-budget \
+           fuel-bound-rejects-tight-budget view-report report-has-counts \
            deterministic-rerun deterministic-summary gate-not-stuck-closed \
-           hot-swap-changes-behaviour dash-render dash-one-file \
-           dash-no-external-assets dash-axis-is-sequence dash-audit-4-6-i \
-           dash-golden-structure dash-empty-file-state \
-           sbom-generate sbom-cyclonedx-shape sbom-deterministic; do
+           hot-swap-changes-behaviour sbom-generate sbom-cyclonedx-shape \
+           sbom-deterministic; do
     skip "e2e:$n" "Rust CLI unavailable"
+  done
+  skip "c:test_gate-restart" "Rust CLI unavailable"
+  for n in render one-file no-external-assets axis-is-sequence audit-4-6-i \
+           golden-structure empty-file-state renders-gateway-telemetry; do
+    skip "dash:$n" "Rust CLI unavailable"
   done
 fi
 
@@ -313,17 +314,16 @@ if [ -x "$CLI" ]; then
 fi
 SAB_ARGS+=(--sgate "./$BUILD/sgate" --fixtures fixtures --work "$WORK")
 
-check_that "sabotage:all-cases" "python3 sabotage.py ${SAB_ARGS[*]:-}"
+check "sabotage:all-cases" python3 sabotage.py "${SAB_ARGS[@]}"
 check_that "sabotage:min-20-cases" \
-  "python3 sabotage.py --list 2>/dev/null | grep -c '^case ' | \
-     awk '{ exit (\$1 >= 20) ? 0 : 1 }'"
+  "python3 sabotage.py --list | awk '/^case / && !/requires --cli/ {n++} END {exit !(n >= 20)}'"
 
 # ---------------------------------------------------------------------------
 section "6b. QNX cross-build script degrades cleanly without an SDP"
 # ---------------------------------------------------------------------------
 # These are offline checks: no registry access, no image pull, no SDK. They pin
-# the property Neon asked for — a missing QNX SDK must produce an actionable
-# message and exit 0, never a raw shell error and never a fabricated toolchain.
+# one required property — a missing QNX SDK must produce an actionable message
+# and exit 0, never a raw shell error and never a fabricated toolchain.
 check_that "qnx:script-syntax" "sh -n qnx_build.sh"
 # The script must exit 0 in BOTH worlds: toolchain present (it builds) and
 # toolchain absent (it prints SKIPPED). Which world this machine is in is not
@@ -331,27 +331,24 @@ check_that "qnx:script-syntax" "sh -n qnx_build.sh"
 check_that "qnx:exits-0-either-way" \
   "./qnx_build.sh >/dev/null 2>&1; test \$? -eq 0"
 check_that "qnx:reports-outcome-not-silent" \
-  "./qnx_build.sh 2>&1 | grep -qE '^(SKIPPED:|BUILD OK)'"
+  "./qnx_build.sh 2>&1 | grep -E '^(SKIPPED:|BUILD OK)'"
 check_that "qnx:no-fabricated-sdk" \
-  "! git ls-files | grep -qiE '(^|/)(qcc|qnxsdp-env\\.sh)\$'"
+  "git ls-files | awk 'tolower(\$0) ~ /(^|\\/)(qcc|qnxsdp-env[.]sh)\$/ {print; bad=1} END {exit bad}'"
 check_that "qnx:platform-flag-is-amd64" \
   "grep -q -- '--platform linux/amd64' qnx_build.sh"
 check_that "qnx:credential-helper-handled" \
   "grep -q 'docker-credential-desktop' qnx_build.sh"
-# The README used to promise "pending target verification". Those steps are now
-# done, so the check flips: the evidence table must say "verified on target" and
-# must name what is STILL honestly unproven rather than claiming completeness.
+# The evidence table distinguishes target observations from pending checks.
 check_that "qnx:docs-claims-target-evidence" \
   "grep -qi 'verified on target' README.md"
 check_that "qnx:docs-names-what-is-pending" \
   "grep -qi 'still pending, and not claimed' README.md"
 
-# --- Wave A: target readiness (integration plan C1-C5) ---------------------
-# C1: every stub prototype cites the QNX 8.0 doc URL that documents it.
+# Every stub prototype cites its QNX 8.0 documentation.
 check_that "qnx:stub-cites-docs" "python3 tests/host/check_stub_docs.py"
 check_that "qnx:static-check" "make -s -f Makefile.qnx check-qnx-static 2>&1"
 
-# C2: one dispatch thread. No thread pool anywhere, and the documented
+# One dispatch thread. No thread pool anywhere, and the documented
 # two-call loop is present.
 check_that "qnx:single-thread" \
   "test \$(grep -c 'thread_pool_' c_gateway/src/sg_gate_qnx.c) -eq 0"
@@ -360,7 +357,7 @@ check_that "qnx:dispatch-handler-called" \
 check_that "qnx:dispatch-context-alloc" \
   "grep -q 'dispatch_context_alloc(sg_dpp)' c_gateway/src/sg_gate_qnx.c"
 
-# C3: devctl commands carry direction bits.
+# devctl commands carry direction bits.
 check_that "qnx:devctl-direction-bits" \
   "grep -q '__DIOTF(_DCMD_MISC, 0x01' c_gateway/include/sg_devctl.h && \
    grep -q '__DIOF(_DCMD_MISC, 0x02' c_gateway/include/sg_devctl.h"
@@ -368,7 +365,7 @@ check_that "qnx:devctl-static-asserts" \
   "grep -q 'SG_DEV_DIR(SG_QNX_DCMD_POLICY_LOAD) == DEVDIR_TOFROM' \
      c_gateway/include/sg_devctl.h"
 
-# C5: HAM is out of process; no invented in-process ham_* call in the gate.
+# HAM is out of process; no invented in-process ham_* call in the gate.
 check_that "qnx:ham-out-of-process" \
   "test \$(grep -cE '^[^/*]*\\bham_(attach|action|heartbeat)\\s*\\(' \
      c_gateway/src/sg_gate_qnx.c) -eq 0"
@@ -377,21 +374,33 @@ check_that "qnx:ham-arm-tool-sources" \
 check_that "qnx:ham-headers-real-path" \
   "grep -q 'include <ha/ham.h>' c_gateway/src/sg_gate_qnx.c"
 
-# --- T1: real cross-build against the SDP, when the image is present -------
+# --- Cross-build against the SDP, when the image is present ----------------
 # This is the check that turns "syntax-checked against stubs" into "compiles
 # against the licensed QNX 8.0 headers". It is skipped, loudly, when the local
 # image is absent (the image holds licensed material and is never committed).
-if docker image inspect qnx-sdp:8.0 >/dev/null 2>&1 ||
-   /usr/local/bin/docker image inspect qnx-sdp:8.0 >/dev/null 2>&1; then
+local_sdp_image() {
+  local docker image
+  for docker in docker /usr/local/bin/docker /Applications/Docker.app/Contents/Resources/bin/docker; do
+    command -v "$docker" >/dev/null 2>&1 || continue
+    for image in qnx-sdp docker.io/library/qnx-sdp; do
+      if "$docker" image inspect "$image:8.0" >/dev/null 2>&1; then
+        printf '%s\n' "$image"
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+if SDP_LOCAL=$(local_sdp_image); then
   check_that "t1:cross-build-aarch64le" \
-    "SDP_IMAGE=qnx-sdp SDP_TAG=8.0 ./qnx_build.sh 2>&1 | grep -q 'BUILD OK'"
+    "SDP_IMAGE=$SDP_LOCAL SDP_TAG=8.0 ./qnx_build.sh 2>&1 | grep '^BUILD OK'"
   check_that "t1:four-aarch64-binaries" \
     "for b in can-gate sgctl sgsend sg-ham-arm; do \
-        file staging/bin/\$b | grep -q 'ARM aarch64' || exit 1; done"
+        file staging/bin/\$b | grep 'ARM aarch64' || exit 1; done"
   check_that "t1:qnx-elf-interpreter" \
-    "file staging/bin/can-gate | grep -q 'ldqnx-64'"
+    "file staging/bin/can-gate | grep 'ldqnx-64'"
   check_that "t1:no-licensed-artifacts-tracked" \
-    "test \$(git ls-files | grep -cE '^(staging|build-qnx)/') -eq 0"
+    "git ls-files | awk '/^(staging|build-qnx)\\// {print; bad=1} END {exit bad}'"
 else
   skip "t1:cross-build-aarch64le" "qnx-sdp:8.0 image absent"
   skip "t1:four-aarch64-binaries" "qnx-sdp:8.0 image absent"
@@ -405,11 +414,9 @@ section "7. claims / compliance verification"
 check_that "claims:no-os-benchmark-language" "python3 verify_claims.py --repo ."
 
 # ---------------------------------------------------------------------------
-section "7b. secpol (plan item C11): host-checkable half only"
+section "7b. secpol: host checks"
 # ---------------------------------------------------------------------------
-# The grammar needs secpolcompile, i.e. an SDP, i.e. target test T4. What a host
-# can check is the one join between the policy and the C binding: the permission
-# names in `class can_gate` must equal the names sg_gate_qnx.c looks up.
+# The permission names in `class can_gate` must equal the driver's lookup names.
 check_that "secpol:class-matches-binding" "tests/host/lint_secpol_class.sh -q"
 check_that "secpol:lint-self-test" "tests/host/lint_secpol_class.test.sh"
 check_that "secpol:policy-cites-grammar-docs" \
@@ -419,7 +426,7 @@ check_that "secpol:policy-cites-grammar-docs" \
 # Statement lines only: the file explains the old defect in its comments, and a
 # comment that names a construct is not a use of it.
 check_that "secpol:no-invented-grammar" \
-  "! grep -vE '^\s*#' secpol/gate.pol | grep -qE '^\s*(policy|procmgr)\s*\{|\bdeny\b' "
+  "awk '/^[[:space:]]*#/ {next} /^[[:space:]]*(policy|procmgr)[[:space:]]*[{]|(^|[^[:alnum:]_])deny([^[:alnum:]_]|\$)/ {print; bad=1} END {exit bad}' secpol/gate.pol"
 check_that "secpol:documented-constructs" \
   "grep -q '^type sg_gate_t;' secpol/gate.pol && \
    grep -q 'allow sg_gate_t self:ability' secpol/gate.pol && \
@@ -441,14 +448,14 @@ section "7c. secpol compiles with the real SDP 8.0 compiler (optional)"
 # never pulled. A skip is printed, never counted as a pass, so a machine without
 # the SDP cannot be confused with a verified policy.
 #
-# The grammar check is the whole claim here. Enforcement is still target test T4.
+# Compilation verifies grammar; enforcement requires a target running this policy.
 secpol_compile_status() {
   if tests/host/secpol_compile.sh -q >"$LOGDIR/secpol_compiles.log" 2>&1; then
     printf 'PASS\n'
   else
     local rc=$?
     if [ "$rc" = 3 ]; then
-      printf 'SKIP %s\n' "$(sed -n 's/^SKIPPED secpol:compiles - //p' "$LOGDIR/secpol_compiles.log" | head -1)"
+      printf 'SKIP %s\n' "$(sed -n '/^SKIPPED secpol:compiles - /{s///;p;q;}' "$LOGDIR/secpol_compiles.log")"
     else
       printf 'FAIL %s\n' "$rc"
     fi
@@ -476,13 +483,13 @@ check_that "claims:compliance-doc" "test -f docs/COMPLIANCE.md"
 check_that "claims:readme-has-qnx-evidence" \
   "test -f README.md && grep -qi 'Evidence of QNX' README.md"
 check_that "claims:no-network-in-c-core" \
-  "! grep -rnE '\\b(socket|connect|getaddrinfo|curl|dlopen)\\s*\\(' c_gateway/src/ | \
-     grep -v sg_gate_qnx.c | grep -v sg_gate_posix.c"
+  "grep -rnE --exclude=sg_gate_qnx.c --exclude=sg_gate_posix.c \
+     '\\b(socket|connect|getaddrinfo|curl|dlopen)\\s*\\(' c_gateway/src/; test \$? -eq 1"
 
 # ---------------------------------------------------------------------------
 section "8. codelab (optional: needs network on first run)"
 # ---------------------------------------------------------------------------
-# C12: the codelab clones uBPF at a pinned commit, so it cannot run offline.
+# The codelab clones uBPF at a pinned commit, so it cannot run offline.
 # SKIP with the reason rather than failing the gate on a flaky network -- but
 # never pretend it passed.
 if [ -x codelab/test.sh ]; then

@@ -2,12 +2,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * sg_read_pubkey_hex() lived in sg_gate_posix.c, which the QNX build excludes,
- * so the QNX driver linked against a symbol that did not exist. T1 caught it as
- * "undefined reference to sg_read_pubkey_hex".
- *
- * QNX is POSIX, so the implementation is identical on both platforms; only the
- * file it lived in was wrong. Nothing QNX-specific here.
+ * Both the QNX and host drivers read the pinned key with sg_read_pubkey_hex().
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -39,8 +34,7 @@ int sg_read_pubkey_hex(const char *path, uint8_t out[32])
         return -1;
     }
 
-    /* A key file is ASCII hex, so one read is enough; read to EOF in a loop
-     * only to detect "file is longer than we accept". */
+    /* Read to EOF so short reads work and oversized files are rejected. */
     for (;;) {
         if (total >= sizeof text) {
             (void)close(fd);

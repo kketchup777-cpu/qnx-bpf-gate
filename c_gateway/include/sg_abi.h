@@ -113,15 +113,12 @@ extern "C" {
  * like uBPF's external helper dispatch. Anything else fails the verifier. */
 #define SG_HELPER_UNKNOWN_ID 0u   /* (can_id)  -> SG_VERDICT_*                */
 #define SG_HELPER_PAYLOAD_U64 1u  /* (offset)  -> 8 payload bytes             */
-#define SG_HELPER_INGRESS 2u     /* ()         -> ingress port (C7)          */
+#define SG_HELPER_INGRESS 2u     /* ()         -> ingress port               */
 #define SG_HELPER_COUNT 3u
 
-/* Ingress ports (integration plan C7). The identity of a sender is the PATH its
- * frames arrive on, not anything inside the frame, so a compromised producer
- * cannot forge it by writing different bytes. Port 0 means "unbound": a
- * call site that has no path (the POSIX sim, unit tests) reports 0, which no
- * real port ever is, so a policy that checks for chassis (1) fails closed on an
- * unbound sender rather than passing it. */
+/* On QNX the ingress port comes from the device path, not the frame bytes.
+ * Port 0 means "unbound": a policy that requires the chassis port (1)
+ * blocks a frame whose caller supplied no ingress port. */
 #define SG_INGRESS_UNBOUND 0u
 #define SG_INGRESS_CHASSIS 1u
 #define SG_INGRESS_INFOTAINMENT 2u
@@ -209,7 +206,7 @@ enum sg_verify_status {
     SG_VERIFY_ERR_SHIFT = 11,    /* shift count >= 64 for an immediate        */
     SG_VERIFY_ERR_GRANT = 12,    /* policy never reads the frame (grant deny) */
     SG_VERIFY_ERR_DEPTH = 13,    /* call/subprogram depth exhausted           */
-    SG_VERIFY_ERR_FUEL = 14      /* longest CFG path exceeds the budget (C8)  */
+    SG_VERIFY_ERR_FUEL = 14      /* longest CFG path exceeds the budget       */
 };
 
 /* ------------------------------------------------------------------------- */
@@ -260,7 +257,7 @@ enum sg_panic_reason {
     SG_PANIC_INTERNAL = 5,
     SG_PANIC_OPERATOR = 6,    /* explicit operator latch                   */
     SG_PANIC_RESTART = 7      /* boot after a restart: policy re-verified,
-                               * gate latched until an operator clears (C9)  */
+                               * gate latched until an operator clears it    */
 };
 
 typedef struct __attribute__((packed)) sg_policy_info {

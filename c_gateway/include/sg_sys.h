@@ -1,16 +1,9 @@
 /* sg_sys.h — the ONLY OS seam in the C gateway.
  * SPDX-License-Identifier: Apache-2.0
  *
- * Everything above sg_gate.h is pure C99 and identical on both platforms.
- * This header isolates the three OS-specific things:
- *
- *   __QNX__             real QNX 8.0 Neutrino bindings
- *   SG_HOST_POSIX        POSIX shim used on macOS/Linux for host testing
- *
- * Deliberate boundary discipline: the QNX build uses resmgr_attach(),
- * iofunc_* defaults, a SCHED_FIFO dispatch context, secpol-confined types and
- * a ham heartbeat. None of that leaks into src/sg_gate.c, which is why the
- * 20+ sabotage cases in tests can run unmodified on the MacBook today.
+ * The QNX 8.0 resource manager and the POSIX host driver call the same C99
+ * gate core. Dispatch, filesystem I/O and security policy checks stay in
+ * the platform drivers. The separate sg-ham-arm tool configures HAM.
  */
 #ifndef SG_SYS_H
 #define SG_SYS_H
@@ -35,8 +28,7 @@ extern "C" {
  * secpol policy in secpol/gate.pol refers to it. */
 #define SG_SCHED_PRIO 63
 
-/* Gateway runtime configuration. Filled by the platform driver and passed to
- * sg_gate_main(), so tests can drive the loop synchronously without a device. */
+/* Runtime configuration passed to the platform entry point. */
 typedef struct sg_runtime {
     const char *device_path;   /* SG_DEVICE_PATH by default                    */
     const char *pubkey_path;   /* pinned Ed25519 public key, hex text          */
@@ -49,12 +41,12 @@ typedef struct sg_runtime {
  * and must behave identically as seen by the test harness. */
 #if SG_PLATFORM_QNX
 int sg_qnx_run(const sg_runtime_t *rt);   /* never returns on success */
-int sg_qnx_ham_attach(void);              /* ham_attach() wrapper             */
+int sg_qnx_ham_attach(void);              /* Not implemented; use sg-ham-arm. */
 #else
 int sg_posix_run(const sg_runtime_t *rt);
 #endif
 
-/* Common helpers that are safe on both platforms (no OS calls inside). */
+/* File I/O: both drivers read keys; the POSIX driver also writes by fd. */
 int  sg_read_pubkey_hex(const char *path, uint8_t out[32]);
 int  sg_write_all_fd(int fd, const void *buf, size_t len);
 

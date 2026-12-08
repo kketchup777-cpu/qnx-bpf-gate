@@ -70,12 +70,8 @@ $(BUILD)/sgate: $(BUILD)/obj/sg_main.o $(HOST_OBJS)
 
 # sgsend is portable POSIX C: it only needs posix write/open and the shared
 # frame parser, so the host can build the real binary and diff it against the
-# reference parser (integration plan C4 acceptance).
-#
-# sg_main.c owns main(), so it cannot be linked into a second program. We only
-# want its sg_parse_frame_line(), so compile it with main() renamed out of the
-# way (-Dsg_main=sg_main_unused) and let the linker drop the unreferenced body.
-# That keeps ONE parser implementation rather than copying it.
+# reference parser. SG_NO_MAIN omits the gateway's entry point so the sender
+# and the parity suite can link the same parser without a second main().
 $(BUILD)/obj/sg_main_parser.o: $(SRC)/sg_main.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DSG_NO_MAIN=1 -Wno-unused-function -c $< -o $@
@@ -94,18 +90,21 @@ $(BUILD)/test_%: $(TESTS)/test_%.c $(HOST_OBJS)
 
 tests: $(TEST_BINS)
 
-selftest: $(BUILD)/sgate $(BUILD)/test_crypto $(BUILD)/test_vm $(BUILD)/test_gate \
-          $(BUILD)/test_frames $(BUILD)/test_conformance
-	@set -e; for t in test_crypto test_vm test_gate test_frames test_conformance; do \
-	  printf '\n== %s ==\n' $$t; ./$(BUILD)/$$t; done
+selftest: host tests
+	@mkdir -p $(BUILD)/parity
+	@set -e; for t in $(TEST_BINS); do \
+	  printf '\n== %s ==\n' $$t; \
+	  case "$$t" in \
+	    */test_send_parity) "$$t" ./$(BUILD)/sgsend $(BUILD)/parity ;; \
+	    *) "$$t" fixtures ;; \
+	  esac; done
 	@printf '\n== sgate selftest ==\n'
 	@./$(BUILD)/sgate selftest
 
 # Rust host CLI. Cargo lives in ~/.cargo/bin on a fresh rustup install.
 CARGO := $(shell command -v cargo 2>/dev/null || echo $(HOME)/.cargo/bin/cargo)
 rust:
-	cd rust_cli && $(CARGO) build --release --offline 2>/dev/null || \
-	cd rust_cli && $(CARGO) build --release
+	$(CARGO) build --manifest-path rust_cli/Cargo.toml --release --offline
 
 # Regenerate fixtures/golden_crypto.json from the C implementation. Only run
 # deliberately: the golden file is a frozen truth table.

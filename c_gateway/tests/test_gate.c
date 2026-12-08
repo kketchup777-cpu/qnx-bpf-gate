@@ -2,20 +2,14 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Written strictly against c_gateway/include/sg_gate.h and docs/CONTRACTS.md
- * §6/§11. This suite exists to pin the *product* invariants that survive a
- * refactor of any single layer:
+ * Gate behaviours exercised here:
  *
  *   - the gate is closed until a sealed policy is loaded (fail-safe default)
  *   - exactly one of accepted/blocked/dropped/faults moves per frame
- *   - counters never decrease
- *   - a rejected policy load latches instead of leaving the old policy live
- *   - the latch needs the operator token to clear, and clearing it does not
- *     re-open traffic
+ *   - the sum of the decision and event counters never decreases
+ *   - a rejected policy update leaves the previous verified policy live
+ *   - the latch needs the operator token to clear
  *   - telemetry is byte-identical across two identical runs (determinism)
- *
- * None of these depend on the crypto or the VM being correct, which is the
- * point: they are the properties an incident report would cite.
  */
 #include "sg_gate.h"
 #include "sg_vm.h"
@@ -58,8 +52,7 @@ static uint64_t monotonic_sum(const sg_stats_t *s)
 
 static sg_gate_t *fresh_gate(void)
 {
-    /* Static, because sg_gate_t embeds a 96 KiB policy buffer and this suite
-     * must not depend on a large stack. */
+    /* Keep the live and staging buffers off the test stack. */
     static sg_gate_t g;
     sg_gate_init(&g);
     return &g;
@@ -182,8 +175,7 @@ static void test_signer_binding(void)
     for (i = 0; i < 32u; i++) key[i] = (uint8_t)(i + 1u);
     CHECK_EQ_INT(sg_gate_bind_signer(g, key), 0);
 
-    /* An all-zero key is not a key: it would make forged signatures look
-     * well-formed, so it must be refused at bind time. */
+    /* The gate refuses an all-zero signer key. */
     memset(key, 0, sizeof key);
     CHECK_EQ_INT(sg_gate_bind_signer(fresh_gate(), key), -1);
 
@@ -262,14 +254,8 @@ static void test_latch_clear_token(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Policy load without a valid signature must latch, not no-op               */
+/* Invalid policy load arguments                                             */
 /* ------------------------------------------------------------------------- */
-
-/* REMOVED: test_rejected_policy_latches().
- * It asserted the pre-C6 behaviour (a rejected load latches the gate and
- * disables the program), which the integration plan deliberately reverses:
- * a corrupted update must not stop every steering frame. The replacement is
- * test_rejected_load_keeps_previous_policy() above. */
 
 static void test_load_rejects_null_and_overlong(void)
 {
@@ -289,16 +275,9 @@ static void test_load_rejects_null_and_overlong(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* C6 / D1: a REJECTED load must keep the previous policy deciding traffic     */
+/* With no verified policy, a rejection keeps the gate closed.               */
 /* ------------------------------------------------------------------------- */
-/* The old behaviour latched on rejection and zeroed the program, so a single
- * bad update stopped every steering frame. The plan reverses that deliberately:
- * a failed update is reported and counted, and the last good policy keeps
- * running. "Block everything" must not be able to pass this test, so both
- * directions are asserted: a known spoof still BLOCKs *and* a benign frame
- * still PASSes. */
-
-static void test_rejected_load_keeps_previous_policy(void)
+static void test_rejected_initial_load(void)
 {
     static sg_gate_t g;
     uint8_t junk[64];
@@ -308,13 +287,11 @@ static void test_rejected_load_keeps_previous_policy(void)
 
     sg_gate_init(&g);
 
-    /* A junk envelope cannot be accepted, and there is no policy yet. */
+    /* Without a bound signer, rejection precedes envelope parsing. */
     for (i = 0; i < sizeof junk; i++) junk[i] = (uint8_t)(i * 13u + 7u);
     CHECK(sg_gate_load_policy(&g, junk, sizeof junk) < 0);
 
-    /* D1's essence: the *live* policy and program must be untouched by a
-     * rejection, and no latch may fire. Compare identity before/after a second
-     * rejected load. */
+    /* A second rejection leaves the empty gate's identity and latch unchanged. */
     sg_gate_policy_info(&g, &before);
     CHECK(sg_gate_load_policy(&g, junk, sizeof junk) < 0);
     sg_gate_policy_info(&g, &after);
@@ -344,9 +321,8 @@ static void test_rejected_load_keeps_previous_policy(void)
 
 static void test_clear_reenables_valid_program(void)
 {
-    /* C6: latch_clear re-enables a still-valid program. Destroying the program
-     * on latch meant an operator could clear the latch and still have no policy
-     * (T2 hit this on the target). */
+    /* No policy is installed here: this checks the latch flag and reason,
+     * not whether a previously verified program resumes evaluation. */
     static sg_gate_t g;
     sg_policy_info_t info;
 
@@ -369,20 +345,10 @@ static void test_clear_reenables_valid_program(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* C9: restart from the last known good policy                                */
+/* Signed policy updates and restart from the last known good policy         */
 /* ------------------------------------------------------------------------- */
-/* The LKG is a convenience, and the tests are written to prove it cannot become
- * a back door: it is re-verified in full on every boot, a corrupt one is
- * refused, and the caller latches either way so a restart never silently
- * resumes traffic. */
-
-/* The LKG tests need a REAL sealed envelope, which only the Rust CLI can
- * produce (C has no signer, by design). `dir` is the e2e fixture directory that
- * eval.sh hands every suite; when it is absent the tests SKIP by returning
- * early, so a bare `make selftest` still works. */
-/* The LKG tests need a REAL sealed envelope, and C has no signer by design, so
- * they read the e2e fixtures eval.sh produces. `dir` is that directory; when it
- * is absent the tests return early so a bare `make selftest` still works. */
+/* Pass the fixture directory generated by eval.sh to exercise signed loads.
+ * Tests that need the envelope and public key skip if either is absent. */
 static uint8_t g_sealed[SG_MAX_POLICY_BYTES * 2u];
 static size_t  g_sealed_len;
 static uint8_t g_pub[32];
@@ -411,9 +377,57 @@ static int lkg_fixtures(const char *dir)
     return (g_sealed_len > 0u) ? 0 : -1;
 }
 
-/* C9 test harness: an in-memory LKG, so the boot rule is tested with no
- * filesystem at all. That is the point of sg_lkg_io_t -- the decision lives in
- * the OS-free core, the storage is somebody else's problem. */
+/* An update uses the same staging buffer as its predecessor. Check all three
+ * borrowed views, not just the cached identity in sg_gate_policy_info(). */
+static void test_rejected_update_keeps_live_program(const char *dir)
+{
+    sg_gate_t *g = fresh_gate();
+    static uint8_t candidate[SG_MAX_POLICY_BYTES];
+    sg_program_t live;
+    sg_policy_info_t before, after;
+    sg_can_frame_t f;
+    sg_vm_result_t r;
+    unsigned round;
+    int rc;
+
+    if (lkg_fixtures(dir) != 0) return;
+    CHECK_EQ_INT(sg_gate_bind_signer(g, g_pub), 0);
+    rc = sg_gate_load_policy(g, g_sealed, g_sealed_len);
+    CHECK_EQ_INT(rc, 0);
+    if (rc != 0) return;
+    sg_gate_policy_info(g, &before);
+
+    rc = sg_program_load(g->policy_bytes + SG_SEAL_PAYLOAD_OFF, g->policy_len, &live);
+    CHECK_EQ_INT(rc, SG_LOAD_OK);
+    if (rc != SG_LOAD_OK) return;
+    CHECK(g->prog.blob == live.blob);
+    CHECK(g->prog.rule_start == live.rule_start);
+    CHECK(g->prog.insns == live.insns);
+
+    memcpy(candidate, g_sealed, g_sealed_len);
+    candidate[g_sealed_len - 1u] ^= 1u;  /* corrupt the payload checksum */
+    for (round = 0u; round < 2u; ++round) {
+        if (round == 1u) {
+            CHECK_EQ_INT(sg_gate_load_policy(g, candidate, g_sealed_len), -SG_PANIC_TAMPER);
+            CHECK_EQ_INT(g->last_reject.status, SG_SEAL_ERR_POLICY_HASH);
+            CHECK_EQ_INT(g->stats.tamper, 1u);
+            CHECK_EQ_INT(g->stats.runs, 1u);
+            sg_gate_policy_info(g, &after);
+            CHECK_EQ_INT(after.generation, before.generation);
+            CHECK_EQ_INT(after.policy_hash, before.policy_hash);
+            CHECK_BYTES(g->prog.blob, g_sealed + SG_SEAL_PAYLOAD_OFF, live.blob_len);
+        }
+        frame(&f, SG_CAN_ID_STEERING, 8u, 1800u);
+        sg_gate_eval_from(g, &f, SG_INGRESS_CHASSIS, &r);
+        CHECK_EQ_INT(r.verdict, SG_VERDICT_PASS);
+        frame(&f, SG_CAN_ID_STEERING, 8u, 2100u);
+        sg_gate_eval_from(g, &f, SG_INGRESS_CHASSIS, &r);
+        CHECK_EQ_INT(r.verdict, SG_VERDICT_BLOCK);
+        CHECK_EQ_INT(r.rule, 1u);
+    }
+}
+
+/* In-memory storage for restart tests. */
 typedef struct {
     uint8_t bytes[SG_MAX_POLICY_BYTES];
     size_t  len;
@@ -506,15 +520,14 @@ static void test_lkg_corrupt_is_refused(const char *dir)
     mem.len = g_sealed_len;
     mem.present = 1;
     mem.epoch = 1;
-    mem.bytes[300] ^= 0xFFu;          /* inside the payload/signature region */
+    mem.bytes[300] ^= 0xFFu;          /* corrupt a payload byte */
 
     sg_gate_init(&g);
     (void)sg_gate_bind_signer(&g, g_pub);
     CHECK_EQ_INT(sg_gate_boot_from_lkg(&g, &io), 1);
     CHECK_EQ_INT(g.program_valid, 0);
     CHECK(g.stats.tamper >= 1u);
-    /* The epoch advanced by exactly one: the bump happens BEFORE verification,
-     * so a crash loop can never be mistaken for a first boot. */
+    /* This boot counts even though the stored image was rejected. */
     CHECK_EQ_INT(mem.epoch, 2);
 
     {
@@ -529,9 +542,7 @@ static void test_lkg_corrupt_is_refused(const char *dir)
 
 static void test_lkg_epoch_rule(void)
 {
-    /* The plan's rule in isolation: epoch == 0 is a first boot and must ignore a
-     * stored image entirely, whatever it contains. This is what stops a stale
-     * /dev/shmem file from silently becoming policy after a clean reflash. */
+    /* At epoch zero the gate must not try to install a stored image. */
     static sg_gate_t g;
     static lkg_mem_t mem;
     sg_lkg_io_t io;
@@ -543,13 +554,13 @@ static void test_lkg_epoch_rule(void)
     io.read_bytes = lkg_mem_read_bytes;
 
     mem.present = 1;
-    mem.len = 4u;                     /* garbage, and it must not be read */
+    mem.len = 4u;                     /* too short to be a policy */
     mem.epoch = 0;
 
     sg_gate_init(&g);
     CHECK_EQ_INT(sg_gate_boot_from_lkg(&g, &io), 0);
     CHECK_EQ_INT(g.program_valid, 0);
-    CHECK_EQ_INT(g.stats.tamper, 0u); /* never even looked at the bytes */
+    CHECK_EQ_INT(g.stats.tamper, 0u); /* no load attempted */
 }
 
 /* ------------------------------------------------------------------------- */
@@ -698,8 +709,7 @@ static void test_history_ring(void)
     unsigned i;
     int ok = 1;
 
-    /* Push more frames than the ring can hold; it must not corrupt anything
-     * and must keep the most recent decisions. */
+    /* The reported history length must stop growing once the ring fills. */
     for (i = 0; i < SG_GATE_MAX_FRAME_HISTORY + 5u; i++) {
         frame(&f, SG_CAN_ID_STEERING + i, 8u, 0u);
         sg_gate_eval(g, &f, &r);
@@ -724,7 +734,8 @@ int main(int argc, char **argv)
     test_signer_binding();
     test_latch();
     test_latch_clear_token();
-    test_rejected_load_keeps_previous_policy();
+    test_rejected_initial_load();
+    test_rejected_update_keeps_live_program(dir);
     test_clear_reenables_valid_program();
     test_lkg_roundtrip(dir);
     test_lkg_corrupt_is_refused(dir);

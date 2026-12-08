@@ -337,6 +337,22 @@ static void test_telemetry(void)
         CHECK_STR(small, expect);
     }
 
+    /* A simulation can show the payload; a target record discloses only its
+     * length. Never serialize padding or read beyond an invalid DLC. */
+    {
+        sg_can_frame_t sample = f;
+        sample.dlc = 2u;
+        memset(sample.data, 0xff, sizeof sample.data);
+        sample.data[0] = 0x08u;
+        sample.data[1] = 0xadu;
+        CHECK(sg_gate_format_telemetry_sim(&g, &sample, &res, 2u, buf, sizeof buf) > 0u);
+        CHECK(strstr(buf, "\"port\":2,\"len\":2,\"data\":\"08ad\"}") != NULL);
+        CHECK(sg_gate_format_telemetry_from(&g, &sample, &res, 2u, buf, sizeof buf) > 0u);
+        CHECK(strstr(buf, "\"port\":2,\"len\":2}") != NULL);
+        sample.dlc = 255u;
+        CHECK_EQ_INT(sg_gate_format_telemetry_sim(&g, &sample, &res, 2u, buf, sizeof buf), 0u);
+    }
+
     /* Invalid arguments return 0 instead of writing. */
     CHECK_EQ_INT(sg_gate_format_telemetry(&g, &f, &res, NULL, 128u), 0u);
     CHECK_EQ_INT(sg_gate_format_telemetry(&g, NULL, &res, buf, sizeof buf), 0u);

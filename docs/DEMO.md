@@ -4,17 +4,14 @@ Judges watch the first 3:00 of a public YouTube video. This script is built to
 finish by 2:45 so a slow narration voice or an extra pause cannot push the end
 card past the cut-off.
 
-The video is produced by the campaign's `demo-video` tool from the storyboard at
-the bottom of this file:
+The video is assembled from the storyboard at the bottom of this file:
 
 - **Host scenes** run their commands for real at recording time; the screen shows
   the captured output.
-- **Target scenes** print the logs captured on the QEMU QNX 8.0 `aarch64le` run
-  (`cat`/`sed` of the log files, nothing retyped). Every one carries the callout
-  *recorded target log*.
+- **Target scenes** replay selected output from a prior revision on QEMU QNX 8.0 `aarch64le`, before the gateway required an installed security policy. They do not demonstrate the current hardened binary. The platform scene extracts only the OS, version, machine and architecture; no raw boot line is shown.
 - The target logs are not in git (see `README.md` → "Evidence of QNX Use"). The
   storyboard reads them from `../target-logs/` next to the checkout. Anyone with
-  an SDP licence can produce their own with `./qnx_build.sh` and a QEMU image.
+  an SDP licence can cross-build the current binary, but a new live run requires a secure image and typed launches as described in `SUBMISSION.md`.
 
 ## Rules for every frame
 
@@ -25,36 +22,32 @@ the bottom of this file:
 2. **Say what is not shown.** The restart on target was started by hand. The
    HAM-driven restart (T3) and the `secpol` DENY path (T4) are not shown and
    are named as next steps, not implied.
-3. **Real output only.** No `replay:` scenes. A command that fails, or a log line
-   that changes, fails the build instead of quietly appearing on screen.
+3. **Real output only.** Check each command's exit status and distinguish recorded guest output from commands running on the host.
 4. Captions are burned in (at least 40 px, two lines at most), so the video
    works with the sound off.
 
 ## Shot list
 
-Times below come from `demo-video build --dry-run` on this storyboard (narration
-length plus padding, 2:17 in total). A real build can run a little longer because
-terminal scenes type their commands; `demo-video check --max-seconds 175` fails
-the build before it gets near 3:00. If the total passes 2:45, shorten narration
+Times below are editing targets, not the duration of a finished cut. Check the exported video against the submission limit. If the total passes 2:45, shorten narration
 and keep the end card.
 
 | # | Time | Scene | Picture | What the judge learns |
 |---|---|---|---|---|
 | 1 | 0:00–0:09 | `hook` | Title card | Domain, platform, promise |
-| 2 | 0:09–0:18 | `target-boot` | Target serial log: `Startup complete`, `QNX default 8.0.0 … QEMU_virt aarch64le` | It really is QNX 8.0 on `aarch64le` |
+| 2 | 0:09–0:18 | `target-boot` | Platform identification (selected fields): `QNX 8.0.0 QEMU_virt aarch64le` | It really is QNX 8.0 on `aarch64le` |
 | 3 | 0:18–0:32 | `target-attach` | `can-gate` starts fail-safe, attaches, `SCHED_FIFO prio 63`, `POLICY_LOAD 562 bytes rc=0` | Resource manager, realtime dispatch, `devctl` load |
 | 4 | 0:32–0:38 | `spec` | `steer_guard.spec`: five readable rules, `steer_from_chassis` highlighted | The rule is data, not code |
 | 5 | 0:38–0:47 | `compile` | `sealed-gate-cli compile` → `policy_hash32=0x9feab53c` | Signed eBPF; same hash the target loaded |
-| 6 | 0:47–1:02 | `target-same-bytes` | Two target telemetry records: port 1 verdict 0, port 2 verdict 1 rule 2 | Sender identity comes from the path |
+| 6 | 0:47–1:02 | `target-same-bytes` | Two target telemetry records: port 1 verdict 0, port 2 verdict 1 rule 2 | The policy sees the opened port, not a sender-supplied ID |
 | 7 | 1:02–1:12 | `host-same-bytes` | The same two frames through `sgate sim` on the host | Same verdicts on the host, so the logic is testable |
 | 8 | 1:12–1:23 | `tamper` | Host `verify` of a one-bit-flipped policy → `FAIL … SG_SEAL_ERR_POLICY_HASH`; target `POLICY_LOAD 522 bytes rc=-1`, `generation=1` | A bad update is refused and the running rule keeps working |
 | 9 | 1:23–1:36 | `target-restart` | Target: restart on last known good, three nodes listed, `latched=1 panic_reason=7` | Restart comes back closed |
-| 10 | 1:36–1:50 | `secpol` | `class can_gate { send observe load latch clear }`, `secpolcompile` accepts it, rejects the old grammar | Who may send or load is a QNX security policy |
-| 11 | 1:50–2:02 | `eval` | `RESULT pass=87 fail=0 skip=0 total=87`, `RESULT sabotage cases=51 pass=51 fail=0` | One command re-checks every claim |
+| 10 | 1:36–1:50 | `secpol` | `class can_gate { send_chassis send_infotainment observe load latch clear }`, `secpolcompile` accepts it, rejects the old grammar | Who may send or load is a QNX security policy |
+| 11 | 1:50–2:02 | `eval` | The host suite's actual pass/fail/skip summary and sabotage results | Which application checks ran and which were skipped |
 | 12 | 2:02–2:10 | `view`, `dashboard` | `sealed-gate-cli view --once` totals, then the HTML dashboard rendered from the same gateway telemetry | Operator view |
 | 13 | 2:10–2:17 | end card | Shown / not yet shown, repo URL, licence, AI disclosure | Scope, honestly |
 
-## Target lines the video shows (verbatim)
+## Selected target evidence
 
 These come from the captured logs and are what scenes 2, 3, 6, 8 and 9 print.
 If a log is re-captured, the video changes with it; this table must be updated
@@ -62,17 +55,19 @@ to match.
 
 | Scene | Log file | Lines |
 |---|---|---|
-| 2 | `t2-serial.log` | `Startup complete` · `QNX default 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le` |
+| 2 | `t2-serial.log` | OS, version, machine and architecture only (reformatted) |
 | 3 | `t2-merged-final.log` | `can-gate: initial sealed policy missing (gate stays fail-safe)` · `can-gate: attached /dev/can-gate, SCHED_FIFO prio 63, single-threaded dispatch` · `can-gate: POLICY_LOAD 562 bytes rc=0 (generation=1 program_valid=1)` |
 | 6 | `t2-merged-final.log` | `…"verdict":0,"rule":0,"insn":16,"policy":2682959164,…,"port":1,"len":8}` · `…"verdict":1,"rule":2,"insn":10,"policy":2682959164,…,"port":2,"len":8}` |
-| 8 | `t2-c6-verify-previous-policy.log` | `abi=1 generation=1 insn=23 budget=2048 rules=4 policy=0x9edf2abb latched=0 panic_reason=0` · `can-gate: POLICY_LOAD 522 bytes rc=0 (generation=1 program_valid=1)` · `can-gate: POLICY_LOAD 522 bytes rc=-1 (generation=1 program_valid=1)` |
-| 9 | `t2-c11-secpol-binding.log` | `can-gate: restarted on the last known good policy (generation=1 program_valid=1); latched SG_PANIC_RESTART until an operator clears it` · `abi=1 generation=1 insn=28 budget=2048 rules=5 policy=0x9feab53c latched=1 panic_reason=7` |
+| 8 | `*-verify-previous-policy.log` | `abi=1 generation=1 insn=23 budget=2048 rules=4 policy=0x9edf2abb latched=0 panic_reason=0` · `can-gate: POLICY_LOAD 522 bytes rc=0 (generation=1 program_valid=1)` · `can-gate: POLICY_LOAD 522 bytes rc=-1 (generation=1 program_valid=1)` |
+| 9 | `*-secpol-binding.log` | `can-gate: restarted on the last known good policy (generation=1 program_valid=1); latched SG_PANIC_RESTART until an operator clears it` · `abi=1 generation=1 insn=28 budget=2048 rules=5 policy=0x9feab53c latched=1 panic_reason=7` |
 
 `2682959164` is `0x9feab53c`, the hash `sealed-gate-cli compile` prints in scene 5.
 Scene 8's target log comes from an earlier run with the four-rule `v1` policy
 (`0x9edf2abb`); the narration does not claim it is the same policy as scene 5.
 
 ## Build
+
+The optional production commands below require a separate `demo-video` executable and the local target captures. Neither is included in the repository; the shot list can also be used to record the demo manually.
 
 ```bash
 # from the repository root; target logs in ../target-logs
@@ -132,10 +127,10 @@ theme:
 end_card:
   title: "Sealed-SDV: a signed, hot-swappable CAN safety policy for QNX 8.0"
   lines:
-    - "Shown on QEMU QNX 8.0 aarch64le: three-node resource manager, devctl load, sender identity by path, verify-then-swap, last-known-good restart"
+    - "Previous revision on QEMU QNX 8.0: three paths, devctl load, port-based verdicts, verify-then-swap, manual restart"
     - "Not yet shown: restart driven by HAM (T3), secpol DENY path (T4)"
-    - "Every number is a pass/fail count of our own gateway. No OS performance figures."
-    - "Apache-2.0 · ./eval.sh reproduces every check without a QNX SDP"
+    - "Counts describe our gateway and tests. No OS performance figures."
+    - "Apache-2.0 · ./eval.sh runs host checks; SDP checks are skipped without the toolchain"
   repo_url: "github.com/kketchup777-cpu/qnx-bpf-gate"
   narration: >-
     Sealed-SDV. The code, the tests and the codelab are on GitHub under Apache 2.0.
@@ -151,30 +146,30 @@ scenes:
       - "QNX 8.0 · QEMU aarch64le · resmgr · devctl · SCHED_FIFO · secpol · HAM"
     narration: >-
       This CAN gateway runs on QNX 8.0. We will change its steering safety rule
-      while it runs, and show that a bad rule leaves it closed.
+      while it runs, and show that a bad update leaves the last good rule in place.
 
   - id: target-boot
     type: terminal
     cwd: "../target-logs"
-    window_title: "recorded target log: QEMU QNX 8.0 aarch64le serial console"
-    callout: "Recorded target log, printed unedited"
-    highlight: ["QNX default 8.0.0", "aarch64le"]
+    window_title: "Recorded target: platform identification"
+    callout: "Historical target run · previous revision, non-enforcing image"
+    highlight: ["QNX 8.0.0", "aarch64le"]
     narration: >-
-      First, the target: QNX 8.0 on QEMU, aarch64. Every target line in this video
-      is printed straight from the logs of that run.
+      The recorded QNX run used an earlier gateway without an enforcing policy. The current gate requires an installed policy and its own gate process type.
     commands:
-      - run: "tail -n 2 t2-serial.log"
+      - run: >-
+          awk '$1 == "QNX" && $3 == "8.0.0" && $(NF-1) == "QEMU_virt" && $NF ~ /^aarch64le\r?$/ { print $1, $3, $(NF-1), "aarch64le"; seen=1 } END { exit !seen }' t2-serial.log
         expect_exit: 0
 
   - id: target-attach
     type: terminal
     cwd: "../target-logs"
-    window_title: "recorded target log: can-gate"
-    callout: "Recorded target log, printed unedited"
+    window_title: "Historical target log: can-gate"
+    callout: "Previous gateway revision · non-enforcing guest"
     font_size: 24
     highlight: ["fail-safe", "SCHED_FIFO prio 63", "POLICY_LOAD 562 bytes rc=0"]
     narration: >-
-      The gateway starts with no policy, so it blocks everything. It attaches its
+      With no signed frame filter loaded, the gateway blocks all traffic. It attaches its
       resource manager paths, runs one dispatch thread at SCHED_FIFO priority 63,
       and accepts a signed policy over devctl.
     commands:
@@ -209,8 +204,8 @@ scenes:
   - id: target-same-bytes
     type: terminal
     cwd: "../target-logs"
-    window_title: "recorded target log: telemetry, identical bytes on two ports"
-    callout: "Recorded target log, printed unedited"
+    window_title: "Historical target log: telemetry, identical bytes on two ports"
+    callout: "Previous gateway revision · non-enforcing guest"
     font_size: 24
     highlight: ["\"verdict\":0,\"rule\":0", "\"verdict\":1,\"rule\":2", "\"port\":1", "\"port\":2"]
     narration: >-
@@ -248,14 +243,14 @@ scenes:
     commands:
       - run: "sealed-gate-cli verify --sealed /tmp/sealed-sdv-demo/tampered.sealed --pub /tmp/sealed-sdv-demo/dev.pub"
         expect_exit: 1
-      - run: "grep -E 'POLICY_LOAD|^abi=' t2-c6-verify-previous-policy.log"
+      - run: "grep -E 'POLICY_LOAD|^abi=' *-verify-previous-policy.log"
         expect_exit: 0
 
   - id: target-restart
     type: terminal
     cwd: "../target-logs"
     window_title: "recorded target log: restart on the last known good policy"
-    callout: "Restarted by hand. A HAM-driven restart is not shown yet."
+    callout: "Previous revision · manual restart, not HAM"
     font_size: 24
     highlight: ["last known good policy", "latched=1 panic_reason=7", "chassis", "infotainment"]
     narration: >-
@@ -263,7 +258,7 @@ scenes:
       and comes back latched, reason seven, until an operator clears it. Here we
       restarted it by hand. A restart driven by HAM is our next step.
     commands:
-      - run: "cat t2-c11-secpol-binding.log"
+      - run: "cat *-secpol-binding.log"
         expect_exit: 0
 
   - id: secpol
@@ -286,11 +281,9 @@ scenes:
     type: terminal
     cwd: "."
     window_title: "host: ./eval.sh, run before this recording"
-    highlight: ["pass=87 fail=0 skip=0", "cases=51 pass=51 fail=0"]
+    highlight: ["EVAL STATUS: PASS", "fail=0"]
     narration: >-
-      One command checks all of it: 87 checks, including 51 attack cases that each
-      must be rejected by the right layer, the QNX cross-build, and a licence
-      compliance audit.
+      This run checks which layer rejects each attack. The summary separates passed checks from anything skipped, including builds that need the licensed SDP.
     commands:
       - run: "grep -E '^(RESULT|EVAL STATUS)' /tmp/sealed-sdv-demo/eval.log; grep '^RESULT' .eval-logs/sabotage_all-cases.log"
         expect_exit: 0

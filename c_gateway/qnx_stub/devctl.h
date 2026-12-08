@@ -8,10 +8,8 @@
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/devctl.html
  *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/get_device_command.html
  *
- * Why the direction bits matter (integration plan defect D2): a dcmd is not a
- * plain integer. The top bits encode how many bytes travel in each direction,
- * and the kernel's get_device_direction() reads those bits to decide whether to
- * copy the client's payload into the server and the reply back out. A bare
+ * The top bits of a dcmd encode direction and size. Direction determines
+ * whether the kernel copies data to the server, to the client, or both. A bare
  * 0xD001 has no direction bits, so get_device_direction() reports DEVDIR_NONE
  * and the policy blob would never reach the resource manager. The __DIO*
  * macros below are what attach the direction and size.
@@ -28,8 +26,7 @@
 /* ------------------------------------------------------------------------- */
 /* Direction + command encoding — VERIFIED against the real SDP <devctl.h>    */
 /* ------------------------------------------------------------------------- */
-/* Learned at T1 by diffing against /opt/qnx800/target/qnx/usr/include/devctl.h.
- * The previous shim invented an 8/8/14/2 IOC bit layout; QNX actually packs:
+/* QNX SDP 8.0 <devctl.h> packs a dcmd as follows:
  *
  *   bit 31,30        direction (_POSIX_DEVDIR_TO / _FROM)
  *   bits 29..16      sizeof(data)

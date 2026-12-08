@@ -9,8 +9,7 @@ gateway rejects it *at that layer* with the documented status code. A case that
 reported as a FAIL, because that would let a future regression hide behind
 another layer's check.
 
-No clocks, no randomness, no network, no sleeps. The same run always produces
-the same output, so `eval.sh` can be climbed mechanically.
+The suite checks functional outcomes on synthetic fixtures. It needs no network.
 
     python3 sabotage.py --sgate ./build/sgate --cli rust_cli/target/release/sealed-gate-cli
     python3 sabotage.py --list
@@ -59,7 +58,7 @@ VERIFY = {
     "ok": 0, "opcode": 1, "reg": 2, "target": 3, "backward": 4,
     "noexit": 5, "reach": 6, "stack": 7, "helper": 8,
     "write_ctx": 9, "divzero": 10, "shift": 11, "grant": 12, "depth": 13,
-    "fuel": 14,                       # C8: longest CFG path exceeds the budget
+    "fuel": 14,                       # longest CFG path exceeds the budget
 }
 # SG_VM_FAULT_*
 FAULT = {
@@ -230,16 +229,19 @@ class CaseResult:
     detail: str
 
 
+CLI_LAYERS = {"seal", "gate"}
+
+
 class Harness:
     def __init__(self, sgate: str, cli: Optional[str], work: str, quick: bool):
         self.sgate = os.path.abspath(sgate)
         self.cli = os.path.abspath(cli) if cli else None
         self.work = os.path.abspath(work)
-        os.makedirs(self.work, exist_ok=True)
         self.quick = quick
         self.results: list[CaseResult] = []
         self._current_layer: str = ""
-        self.tmp = tempfile.mkdtemp(prefix="sabotage-", dir=self.work)
+        self._cases: list = []
+        self.tmp: str
 
     # -- process helpers ----------------------------------------------------
     def run(self, argv: list[str], timeout: float = 60.0,
@@ -293,8 +295,6 @@ class Harness:
             self._cases.append((name, layer, fn))
             return fn
         return deco
-
-    _cases: list = []
 
     # -- assertions ---------------------------------------------------------
     def expect_probe(self, name: str, blob: bytes, *,
@@ -393,8 +393,6 @@ def register_cases(h: Harness) -> None:
         return seal_case(h, "signature-replay")
 
     # ---- layer: framing / transport --------------------------------------
-    placeholder = None  # cases below are registered as plain functions
-
     @h.case("frame-bad-magic", "framing")
     def _(h: Harness):
         b = read_only_policy()
@@ -623,7 +621,7 @@ def register_cases(h: Harness) -> None:
                               rejected_at_load=True)
 
     # ---- layer: runtime --------------------------------------------------
-    # C8 acceptance pair: the bound must be EXACT at the boundary, not merely
+    # The bound must be exact at the boundary, not merely
     # conservative, or the pair proves nothing. steer_torque_policy() has 8
     # instructions but two joining branches, so the longest path is
     #   0 ldx, 1 jgt, 2 ldx, 3 jgt, 4 mov, 5 exit   = 6   (or the 6/7 arm)
@@ -645,11 +643,8 @@ def register_cases(h: Harness) -> None:
 
     @h.case("runtime-budget-exhaustion", "runtime")
     def _(h: Harness):
-        # C8 moved this from a RUNTIME fault to a VERIFY-TIME proof. The point of
-        # the case is unchanged -- a policy that cannot fit its own budget must
-        # never decide a frame -- but the gate now refuses it up front (FUEL)
-        # instead of loading it and faulting at run time, which is strictly
-        # safer: an admitted program provably cannot exhaust its budget.
+        # A policy whose longest path exceeds its budget must be rejected
+        # by the verifier, before the VM decides any frame.
         blob = steer_torque_policy(budget=2).build()
         # verify="fuel" is the proof; verdict=-1 is the consequence we want,
         # namely that the VM never ran, so no frame was decided by a program
@@ -690,17 +685,15 @@ def register_cases(h: Harness) -> None:
                               not_pass=True)
 
     # ---- layer: gate (whole-product behaviour, needs the Rust CLI + sgate) --
-    if h.cli:
-        register_gate_cases(h)
+    register_gate_cases(h)
 
 
 def seal_case(h: Harness, kind: str) -> tuple[bool, str]:
     """Mutation cases over a real signed policy produced by the Rust CLI.
 
     These prove the supply-chain layer: a byte-flipped envelope, a foreign
-    signer, a truncated file, a replayed signature and a swapped attestation
-    blob must all be refused, and the gateway must latch closed rather than
-    keep running the previous policy.
+    signer, a truncated file, another policy's signature and a swapped
+    attestation must all be refused without latching the gateway.
     """
     material = os.path.join(h.tmp, "seal-material")
     os.makedirs(material, exist_ok=True)
@@ -786,7 +779,7 @@ def seal_case(h: Harness, kind: str) -> tuple[bool, str]:
         return h.record(name, "seal", False,
                         f"CLI verify ACCEPTED a mutated envelope ({kind})")
 
-    # (2) the gateway must refuse it AND latch, never keep the old policy live
+    # (2) the gateway must count the rejection without latching
     rc_s, out_s, err_s = h.run([h.sgate, "sim", "--sealed", bad, "--pub", pub_used,
                                 "--frames", frames, "--summary"])
     if rc_s == 124:
@@ -809,15 +802,10 @@ def seal_case(h: Harness, kind: str) -> tuple[bool, str]:
     problems = []
     if load_rc == 0:
         problems.append("gateway ACCEPTED a mutated envelope")
-    # INTEGRATION PLAN C6: a rejected load keeps the PREVIOUS policy running and
-    # does NOT latch. Before this, the assertion was "everything blocked and
-    # latched", which is the behaviour the plan reverses. What must still hold:
-    # the rejection was counted, and the gate did not become permissive.
     if tamper < 1:
         problems.append(f"rejection not counted (tamper={tamper})")
     if latched in (1, True):
-        problems.append("gateway latched on a rejected load (C6 says keep the "
-                        "previous policy)")
+        problems.append("gateway latched on a rejected load")
     if problems:
         return h.record(name, "seal", False, "; ".join(problems))
     return h.record(name, "seal", True,
@@ -842,8 +830,7 @@ def _gate_fixtures(h: Harness) -> Optional[dict]:
         fh.write(
             "name gate_steer\nbudget 2048\ndefault pass\n"
             "rule torque id=0x120 field=u16@0 op=gt value=2000 action=block\n"
-            # C7: the source-identity rule, so the spoof pair is decided by the
-            # same shape the shipped steer_guard.spec uses.
+            # Use the chassis ingress check from the shipped steer_guard.spec.
             "rule chassis_only id=0x120 field=ingress op=ne value=1 action=block\n"
             "rule steer_dlc id=0x120 field=dlc op=ne value=8 action=block\n"
             "rule unk id=* field=none op=eq value=0 action=block\n"
@@ -854,8 +841,8 @@ def _gate_fixtures(h: Harness) -> Optional[dict]:
                   "--out", sealed]):
         rc, _, err = h.run(argv)
         if rc != 0:
-            h.record("gate-fixtures", "gate", False,
-                     f"{argv[1]} failed rc={rc}: {err.strip()[:140]}")
+            print(f"gate fixtures: {argv[1]} failed rc={rc}: {err.strip()[:140]}",
+                  file=sys.stderr)
             return None
 
     lockdown_spec = os.path.join(h.tmp, "lockdown.spec")
@@ -866,8 +853,8 @@ def _gate_fixtures(h: Harness) -> Optional[dict]:
     rc, _, err = h.run([h.cli, "compile", "--spec", lockdown_spec,
                         "--key", priv, "--out", lockdown])
     if rc != 0:
-        h.record("gate-fixtures", "gate", False,
-                 f"lockdown compile failed rc={rc}: {err.strip()[:140]}")
+        print(f"gate fixtures: lockdown compile failed rc={rc}: {err.strip()[:140]}",
+              file=sys.stderr)
         return None
 
     def sim(frames_path: str, extra: Optional[list[str]] = None):
@@ -875,19 +862,19 @@ def _gate_fixtures(h: Harness) -> Optional[dict]:
                 "--frames", frames_path, "--summary"]
         return h.run(argv + (extra or []), timeout=180.0)
 
-    # C7 control policy: one rule that can never fire (u8 > 255), so every frame
+    # Control policy: one rule that can never fire (u8 > 255), so every frame
     # passes. Running the SAME input through it proves the spoof pair's result
     # comes from the policy, not from the port plumbing.
-    ctl_spec = os.path.join(h.tmp, "c7control.spec")
+    ctl_spec = os.path.join(h.tmp, "control.spec")
     with open(ctl_spec, "w", encoding="utf-8") as fh:
-        fh.write("name c7_control\nbudget 2048\ndefault pass\n"
+        fh.write("name ingress_control\nbudget 2048\ndefault pass\n"
                  "rule never id=0x7FF field=u8@0 op=gt value=255 action=block\n")
-    control = os.path.join(material, "c7control.sealed")
+    control = os.path.join(material, "control.sealed")
     rc, _, err = h.run([h.cli, "compile", "--spec", ctl_spec,
                         "--key", priv, "--out", control])
     if rc != 0:
-        h.record("gate-fixtures", "gate", False,
-                 f"c7 control compile failed rc={rc}: {err.strip()[:140]}")
+        print(f"gate fixtures: control compile failed rc={rc}: {err.strip()[:140]}",
+              file=sys.stderr)
         return None
 
     return {
@@ -917,10 +904,7 @@ def _write_jsonl(path: str, lines: list[str]) -> None:
 def _legit_frame(seq: int) -> str:
     """Raw steering torque 1800 (< 2000 limit), full 8-byte payload.
 
-    Carries port 1 (chassis) because C7 added the source-identity rule: an
-    unbound steering frame is now correctly BLOCKed, so a case that means
-    "legitimate chassis traffic" has to say so, or it would be testing the
-    unbound path by accident.
+    Port 1 (chassis) satisfies the source-identity rule.
     """
     return ('{"cid":288,"dlc":8,"flags":0,"seq":%d,"port":1,'
             '"data":"0807000000000000"}' % seq)
@@ -961,7 +945,7 @@ def register_gate_cases(h: Harness) -> None:
             return fn
         return deco
 
-    # --- the headline attack: spoofed steering torque ---------------------
+    # --- spoofed steering torque ------------------------------------------
     @case("gate-spoofed-steering-blocked")
     def _(harness: Harness, fx: dict) -> bool:
         path = os.path.join(fx["material"], "spoof.jsonl")
@@ -1065,11 +1049,7 @@ def register_gate_cases(h: Harness) -> None:
                               f"after {s2.get('accepted')}/{s2.get('blocked')}")
 
     # --- a restart with NO policy must come up closed, never open ---------
-    # C6 changed the MECHANISM, not the guarantee. A missing policy no longer
-    # latches (that would be a rejection response), but the gate still has no
-    # verified program, so it must decide nothing and block everything. The
-    # assertion is therefore "cannot pass traffic", which is the property that
-    # matters, rather than the specific flag that used to carry it.
+    # With no verified program the gate must block every frame.
     @case("gate-missing-policy-stays-closed")
     def _(harness: Harness, fx: dict) -> bool:
         path = os.path.join(fx["material"], "crash.jsonl")
@@ -1118,7 +1098,7 @@ def register_gate_cases(h: Harness) -> None:
                               f"rc={rc} frames={s.get('frames')} "
                               f"decided={decided} dropped={s.get('dropped')}")
 
-    # --- C9: restart re-verifies the last known good policy ----------------
+    # --- restart re-verifies the last known good policy -------------------
     # (a) a VALID LKG comes back on the same policy, latched with reason 7, and
     #     an operator CLEAR re-enables it;
     # (b) an LKG with one flipped byte is refused, and the gate has no program.
@@ -1217,8 +1197,8 @@ def register_gate_cases(h: Harness) -> None:
         return harness.record("restart-refuses-corrupt-lkg", "gate", True,
                               f"latched=SG_PANIC_RESTART program_valid=0 epoch={epoch}")
 
-    # --- C7: identical bytes, different ingress port ----------------------
-    # The headline Impact/Innovation claim. Two frames with byte-for-byte
+    # --- identical bytes, different ingress port --------------------------
+    # Two frames with byte-for-byte
     # identical contents must be decided differently when they arrive on
     # different paths, and the CONTROL proves the difference comes from the
     # policy rather than from the plumbing: the same input under a rule that
@@ -1227,7 +1207,7 @@ def register_gate_cases(h: Harness) -> None:
     def _(harness: Harness, fx: dict) -> bool:
         body = {"cid": 288, "dlc": 8, "flags": 0, "seq": 1,
                 "data": "1000060000000000"}
-        path = os.path.join(fx["material"], "c7ports.jsonl")
+        path = os.path.join(fx["material"], "ports.jsonl")
         with open(path, "w", encoding="utf-8") as fh:
             for port in (1, 2):
                 fh.write(json.dumps({**body, "port": port}) + "\n")
@@ -1275,10 +1255,7 @@ def register_gate_cases(h: Harness) -> None:
                               f"port2={steered[1]['verdict']} "
                               f"rule={steered[1]['rule']} control=pass/pass")
 
-    # --- C6/D1: a rejected load keeps the PREVIOUS policy deciding ---------
-    # Both directions are asserted, so "block everything" cannot pass: after a
-    # rejected update a known spoof must still be BLOCKed *and* a benign frame
-    # must still PASS.
+    # Check a mixed-traffic baseline and the rejection status for a bad load.
     @case("reject-keeps-previous-policy")
     def _(harness: Harness, fx: dict) -> bool:
         good = os.path.join(fx["material"], "keep-good.jsonl")
@@ -1293,8 +1270,7 @@ def register_gate_cases(h: Harness) -> None:
                                   False, f"baseline produced no summary (rc={rc})")
         base_ok = s.get("accepted") == 10 and s.get("blocked") == 10
 
-        # Now hand the same process a mutated envelope: it must be refused, the
-        # counters must be untouched, and no latch may appear.
+        # A separate sim run must refuse the mutated envelope without latching.
         bad_path = os.path.join(fx["material"], "keep-bad.sealed")
         blob = bytearray(open(fx["sealed"], "rb").read())
         blob[100] ^= 0xFF                     # inside the signature
@@ -1316,7 +1292,7 @@ def register_gate_cases(h: Harness) -> None:
         if s2.get("tamper", 0) < 1:
             problems.append("rejection not counted")
         if s2.get("latched") in (1, True):
-            problems.append("latched on a rejected load (C6 forbids this)")
+            problems.append("latched on a rejected load")
         if problems:
             return harness.record("reject-keeps-previous-policy", "gate", False,
                                   "; ".join(problems))
@@ -1357,22 +1333,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--only", default=None,
                     help="run only cases whose layer matches this value")
     ap.add_argument("--list", action="store_true",
-                    help="print the case list and exit")
+                    help="list all cases, including cases that require --cli")
     args = ap.parse_args(argv)
-
-    # The case registry is a class attribute on Harness; reset it so repeated
-    # in-process runs stay clean.
-    Harness._cases = []
 
     h = Harness(args.sgate, args.cli, args.work, args.quick)
     register_cases(h)
 
     if args.list:
-        # `--list` is a pure registry dump: it must work before any binary is
-        # built, because eval.sh uses it to assert the >= 20 case floor.
+        requires_cli = sum(layer in CLI_LAYERS for _, layer, _ in h._cases)
         for name, layer, _fn in h._cases:
-            print(f"case {layer:<9} {name}")
-        print(f"total {len(h._cases)}")
+            requirement = " (requires --cli)" if layer in CLI_LAYERS else ""
+            print(f"case {layer:<9} {name}{requirement}")
+        print(f"total {len(h._cases)} ({len(h._cases) - requires_cli} without --cli; "
+              f"{requires_cli} require --cli)")
         return 0
 
     if not os.path.exists(args.sgate):
@@ -1388,11 +1361,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 2
 
     print(f"sabotage: {len(cases)} cases, work={h.work}")
-    if not h.cli:
-        print("sabotage: --cli not given, seal/gate cases will be skipped")
-
+    skipped = 0
+    os.makedirs(h.work, exist_ok=True)
+    h.tmp = tempfile.mkdtemp(prefix="sabotage-", dir=h.work)
     try:
         for name, layer, fn in cases:
+            if layer in CLI_LAYERS and h.cli is None:
+                print(f"  SKIP  {name:<44} layer={layer:<9} requires --cli")
+                skipped += 1
+                continue
             h._current_layer = layer
             try:
                 fn(h)
@@ -1404,7 +1381,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     passed = sum(1 for r in h.results if r.ok)
     failed = len(h.results) - passed
     print()
-    print(f"RESULT sabotage cases={len(h.results)} pass={passed} fail={failed}")
+    print(f"RESULT sabotage cases={len(cases)} pass={passed} fail={failed} skip={skipped}")
     if failed:
         print("FAILED CASES:")
         for r in h.results:
@@ -1412,7 +1389,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(f"  - {r.name} [{r.layer}] {r.detail}")
         print("SABOTAGE STATUS: FAIL")
         return 1
-    print("SABOTAGE STATUS: PASS")
+    print("SABOTAGE STATUS: PASS" if passed else "SABOTAGE STATUS: SKIP")
     return 0
 
 

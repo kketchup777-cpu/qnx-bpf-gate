@@ -4,7 +4,6 @@ summary: Build a resource manager that decides every CAN frame with a small eBPF
 categories: Real-Time & Safety, Porting & Open Source
 tags: advanced
 platforms: QEMU
-published: 2026-12-13
 featured: false
 status: draft
 authors: kketchup777-cpu
@@ -13,13 +12,10 @@ feedback_link: https://github.com/qnx/codelabs/issues
 
 # Hot-Reloadable Safety Filters on QNX 8.0 with uBPF and Resource Managers
 
-<!-- DRAFT NOTE (remove before the PR leaves draft): every expected-output block for commands run ON THE TARGET
-     was predicted from host runs of the same gate_core.c, not captured on QNX. Compile with qcc, run each step,
-     and paste the real output. Host-side blocks are checked by codelab/test.sh in the qnx-bpf-gate repository
-     (https://github.com/kketchup777-cpu/qnx-bpf-gate). -->
-
 ## Overview
 Duration: 3:00
+
+> **Verification status — tutorial draft, upstream PR not yet opened.** `codelab/test.sh` checks the host walkthrough, not the tutorial's QNX resource manager or `cg-*` binaries. The QNX examples below are instructions and expected observations, **not captured target output**. In particular, neither the HAM restart nor the security-policy refusals have been demonstrated on the target. The main project's target run uses a different gateway and is not a test of this tutorial.
 
 A vehicle gateway decides which CAN frames get through. Its rules change more often than its code does: a new
 steering limit, a new ID to block, or an attack seen last week. On most systems a rule change means a rebuild, a
@@ -41,16 +37,13 @@ The steps you'll go through:
 3. Port uBPF to QNX 8.0: one header shim, one generated header and a two-line upstream fix.
 4. Write the gate. Each frame arrives as a `write()`, and the path the client opened tells the gate where the frame
    came from.
-5. Reload over `devctl()`. **STAGE** checks the bundle and runs its golden test vectors, and **COMMIT** swaps the
-   filter between two messages. The gate's PID and its clients' connections don't change.
-6. Survive a crash with **HAM**. The restarted gate re-checks its last good filter before using it.
-7. Decide **who** may send, stage and commit with a **security policy** permission class.
+5. Reload over `devctl()`. **STAGE** checks the bundle and runs its golden test vectors; **COMMIT** swaps the filter between two messages.
+6. Set up a **HAM** restart test and check whether the new process restores its filter.
+7. Define a **security policy** and test which client types may send, stage or commit.
 
 > aside positive
 >
-> This codelab is the teaching version of the gate in the Sealed-SDV project (`qnx-bpf-gate`). The project runs
-> the same uBPF-compatible bytecode through its own interpreter and static verifier. Here you use upstream uBPF
-> instead, so what you learn applies to a library you can install and reuse.
+> **Two different interfaces.** Here `cg-ctl` stages and commits unsigned `.cgb` bundles using upstream uBPF. The main project's `sgctl` loads signed `SGSEALv1` policies into its own interpreter. The tools, bundles and policies are not interchangeable. Run only one gateway at a time: both attach `/dev/can-gate`.
 
 ### What you'll learn
 
@@ -67,7 +60,7 @@ The steps you'll go through:
 - A QNX 8.0 QEMU image from `mkqnximage` (`x86_64` with KVM on Linux, or `aarch64le` on an Arm host); you can log in
   over SSH
 - On the host: `git`, `python3`, a C compiler, and **clang with the BPF target**. Ubuntu's `clang` and Homebrew's
-  `llvm` include it; Apple's Xcode clang does not. On Linux you also need the OpenSSL headers (`libssl-dev`).
+  `llvm` include it; Apple's Xcode clang does not. On Debian/Ubuntu install `libssl-dev` for the OpenSSL headers and `libcrypto` used by the host walkthrough.
 - About 85 minutes
 
 > aside negative
@@ -758,16 +751,18 @@ which the gate doesn't use):
 /* no UBPF_HAS_ELF_H: raw bytecode only */
 ```
 
-Build and run. On Linux, add `-lcrypto` to the end of the second `cc` command.
+Build and run. The second command links OpenSSL on Linux; macOS uses CommonCrypto.
 
 ```bash
 mkdir -p build/host
+host_libs=
+if [ "$(uname -s)" = Linux ]; then host_libs=-lcrypto; fi
 cc -std=gnu11 -O2 -Icompat -Iubpf/vm/inc -Iubpf/vm -c \
    ubpf/vm/ubpf_vm.c ubpf/vm/ubpf_instruction_valid.c ubpf/vm/ubpf_safe.c ubpf/vm/ubpf_loader.c \
    ubpf/vm/ubpf_jit.c ubpf/vm/ubpf_jit_support.c ubpf/vm/ubpf_jit_x86_64.c ubpf/vm/ubpf_jit_arm64.c
 mv *.o build/host/
 cc -std=gnu11 -Wall -O2 -Iinclude -Igate -Icompat -Iubpf/vm/inc \
-   host/try.c gate/gate_core.c host/sha256_host.c build/host/*.o -o build/try
+   host/try.c gate/gate_core.c host/sha256_host.c build/host/*.o -o build/try $host_libs
 cp build/steer_guard.cgb build/tampered.cgb
 printf '\001' | dd of=build/tampered.cgb bs=1 seek=232 conv=notrunc 2>/dev/null   # overwrite one code byte
 cmp -s build/steer_guard.cgb build/tampered.cgb || echo "tampered copy differs"
@@ -1288,7 +1283,7 @@ scp -P 2222 build/x86_64/can-gate build/x86_64/cg-ctl build/x86_64/cg-send \
 ssh -p 2222 root@localhost
 ```
 
-On the target, as root, start the gate:
+On the target, as root, start the gate. The text blocks in this step describe expected results, not a recorded session. `PID` stands for the process ID you see locally.
 
 ```bash
 cd /tmp && export PATH=/tmp:$PATH
@@ -1298,7 +1293,7 @@ cg-ctl info
 ```
 
 ```text
-gate pid 4108  commit epoch 0  state EMPTY (drops all)
+gate pid PID  commit epoch 0  state EMPTY (drops all)
 ```
 
 Send a spoof before any filter is loaded. The gate fails closed:
@@ -1325,7 +1320,7 @@ cg-ctl counters
 
 ```text
 staged shape_only.cgb
-committed: commit epoch 1, gate pid 4108 unchanged
+committed: commit epoch 1, gate pid PID unchanged
 sent 10 frame(s), torque 900 cNm, to /dev/can-gate/in/infotainment
 chassis       rx 0  pass 0  drop 0
 infotainment  rx 20  pass 10  drop 10
@@ -1344,17 +1339,17 @@ cg-ctl info
 
 ```text
 staged steer_guard.cgb
-committed: commit epoch 2, gate pid 4108 unchanged
+committed: commit epoch 2, gate pid PID unchanged
 sent 10 frame(s), torque 900 cNm, to /dev/can-gate/in/infotainment
 sent 10 frame(s), torque 250 cNm, to /dev/can-gate/in/chassis
 chassis       rx 10  pass 10  drop 0
 infotainment  rx 30  pass 10  drop 20
 stage ok 2  rejected 0  commits 2  refused (secpol) 0
-gate pid 4108  commit epoch 2  state ACTIVE
+gate pid PID  commit epoch 2  state ACTIVE
 active: steer_guard v2  sha256 e269ac5b  21 insns (limit 1024)
 ```
 
-Same PID, same paths, a new decision. Now try to load the tampered bundle and the older v1 again:
+Check that the PID stays the same while the decision changes. Now try to load the tampered bundle and the older v1 again:
 
 ```bash
 cg-ctl stage tampered.cgb
@@ -1365,11 +1360,11 @@ cg-ctl info
 ```text
 REJECTED CG_E_DIGEST
 REJECTED CG_E_ROLLBACK
-gate pid 4108  commit epoch 2  state ACTIVE
+gate pid PID  commit epoch 2  state ACTIVE
 active: steer_guard v2  sha256 e269ac5b  21 insns (limit 1024)
 ```
 
-Neither touched the active filter. (Your PIDs will differ.)
+The tutorial checks the incoming version against the currently active filter. This does not protect against replacing the stored bundle between process starts and is not a feature of the main signed-policy format.
 
 ## Survive a crash with HAM
 Duration: 8:00
@@ -1428,38 +1423,25 @@ On the target, hand HAM the running gate's PID and the exact command to restart 
 ```bash
 cg-ham-arm $(cg-ctl info | awk '/gate pid/ {print $3}') /tmp/can-gate
 slay -s KILL can-gate
-sleep 1
+# When the control node is available again:
 cg-ctl info
 cg-send /dev/can-gate/in/infotainment 900 10
 cg-ctl counters
 ```
 
-```text
-HAM will restart can-gate (pid 4108) with: /tmp/can-gate
-gate pid 4391  commit epoch 1  state ACTIVE
-active: steer_guard v2  sha256 e269ac5b  21 insns (limit 1024)
-sent 10 frame(s), torque 900 cNm, to /dev/can-gate/in/infotainment
-chassis       rx 0  pass 0  drop 0
-infotainment  rx 10  pass 0  drop 10
-stage ok 1  rejected 0  commits 1  refused (secpol) 0
-```
-
-A new PID and fresh counters, but the same filter. The one stage and one commit are the restarted gate re-checking
-and re-activating its saved bundle. It came back from `/dev/shmem` and was re-verified, so the spoof
-is still dropped.
+**Target test, not yet observed:** record the original PID before arming HAM. Without starting another gate by hand, check for a different PID, the same filter digest, and a DROP for the infotainment frame. A manual restart tests recovery from the stored bundle, but does not show that HAM initiated recovery.
 
 > aside negative
 >
 > Corrupt the saved file (`printf '\001' | dd of=/dev/shmem/can-gate.lkg bs=1 seek=232 conv=notrunc 2>/dev/null`, the same code
-> byte as before) and kill the gate again. It comes back **EMPTY** and drops everything. That's what you want from a safety gate. A production
+> byte as before) and repeat the restart test. Check for **EMPTY** and a DROP; the torn-file case is covered by the host test. A production
 > gate would fall back to a default bundle stored in the read-only image.
 
 ## Decide who may send and reload
 Duration: 12:00
 
 So far any root process can stage a filter, and any process that can open the infotainment path could also open the
-chassis path. A security policy fixes both without touching the code: `can-gate.c` already asks
-`secpol_check_permission()` at every point where it matters.
+chassis path. The following exercise is meant to restrict those operations. `can-gate.c` checks the relevant permission in its handlers; this tutorial policy still needs an enforcing target test.
 
 The policy gives the gate its own **permission class** and one type per role. Save it as `~/can-gate-lab/can-gate.pol`:
 
@@ -1472,11 +1454,9 @@ type cg_infotain_t;
 
 class can_gate { send_chassis send_infotain observe stage commit };
 
-allow_attach can_gate_t {
-    /dev/can-gate/ctl
-    /dev/can-gate/in/chassis
-    /dev/can-gate/in/infotainment
-};
+allow_attach can_gate_t /dev/can-gate/ctl;
+allow_attach can_gate_t /dev/can-gate/in/chassis;
+allow_attach can_gate_t /dev/can-gate/in/infotainment;
 
 allow { cg_admin_t cg_chassis_t cg_infotain_t } can_gate_t:channel connect;
 
@@ -1541,20 +1521,7 @@ on -T cg_infotain_t cg-ctl stage /tmp/steer_guard.cgb
 on -T cg_admin_t    cg-ctl counters
 ```
 
-```text
-staged /tmp/steer_guard.cgb
-committed: commit epoch 1, gate pid 2203 unchanged
-sent 1 frame(s), torque 250 cNm, to /dev/can-gate/in/chassis
-/dev/can-gate/in/chassis: Operation not permitted
-/dev/can-gate/ctl: Operation not permitted
-chassis       rx 1  pass 1  drop 0
-infotainment  rx 0  pass 0  drop 0
-stage ok 1  rejected 0  commits 1  refused (secpol) 2
-```
-
-The infotainment process is refused twice: at `open()` of the chassis path, and at `open()` of `ctl`, because it
-doesn't even have `observe`. Both refusals happen inside your resource manager, using the client identity the kernel
-attached to the message, so a frame's contents can't change them.
+**Target test, not yet observed:** first verify that the admin operations and the chassis sender succeed. The infotainment client should be refused at `open()` on the chassis path and on `ctl` (it lacks `observe`). Confirm that the refused operations did not change the frame or commit counters. Failure to start *any* typed process is a setup error, not evidence that the gate denied a request.
 
 > aside negative
 >
@@ -1568,7 +1535,7 @@ attached to the message, so a frame's contents can't change them.
 ## Clean up and going further
 Duration: 3:00
 
-If you armed HAM, it restarts the gate every time you stop it, so reboot the image instead. Otherwise stop the gate
+If you armed HAM, reboot the image to end the restart experiment. Otherwise stop the gate
 and remove the files you copied:
 
 ```bash

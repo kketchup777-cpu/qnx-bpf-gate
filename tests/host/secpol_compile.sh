@@ -1,7 +1,7 @@
 #!/bin/sh
 # secpol_compile.sh - compile secpol/gate.pol with the real QNX 8.0 secpolcompile.
 #
-# Plan item C11, the half a host could not previously check. The policy language
+# The policy language
 # cannot be validated by reading it: `secpolcompile` is the only authority, and it
 # is the compiler that decides whether the file is a policy or a text file that
 # looks like one. So this script runs the real compiler, inside the local SDP
@@ -16,13 +16,11 @@
 #      with a stub in place of the tool, would look exactly like a pass.
 #
 # The negative control is the previous revision's invented grammar (`policy { }`,
-# per-type `procmgr { }`), i.e. defect D6 from docs/ARCHITECTURE.md §9 — so this
-# script also pins the claim that the rewrite was necessary, rather than asserting
-# it in prose.
+# per-type `procmgr { }`). A successful positive alone is not sufficient.
 #
 # WHAT THIS DOES NOT PROVE. A successful compile says the file is syntactically a
 # QNX 8.0 security policy. It says nothing about whether the policy is *enforced*,
-# which needs a booted target: target test T4 in docs/INTEGRATION_PLAN.md §5.
+# which needs a booted secure target.
 #
 # The SDP image is local and must stay local: this script never pulls, never
 # pushes and never logs in. If the image is absent it skips.
@@ -116,7 +114,18 @@ if ! "$DOCKER" info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
   skip "docker daemon not reachable (start Docker Desktop)"
 fi
 
-if ! "$DOCKER" image inspect "$IMAGE" >/dev/null 2>&1; then
+# Docker 29 resolves short names for `run` but not for `image inspect`, so try the
+# fully-qualified form too. Without this the policy silently SKIPs on a machine that
+# has the image and can run it, which would let a broken grammar ship unverified.
+image_present() {
+  "$DOCKER" image inspect "$1" >/dev/null 2>&1 && return 0
+  case $1 in
+    */*) return 1 ;;
+  esac
+  "$DOCKER" image inspect "docker.io/library/$1" >/dev/null 2>&1
+}
+
+if ! image_present "$IMAGE"; then
   skip "local image $IMAGE absent (it is local only; this script never pulls)"
 fi
 
@@ -134,7 +143,7 @@ trap 'rm -rf "$TMP"' EXIT
 # comment syntax. (The first version of this control used `/* */` and the compiler
 # stopped at line 1, which would have let a broken control look like a pass.)
 cat > "$TMP/invented-grammar.pol" <<'EOF'
-# The construct set of the previous revision of secpol/gate.pol (defect D6):
+# Invalid constructs:
 # a top-level policy block, a per-type procmgr block, and a deny statement.
 # None of these are in the QNX 8.0 policy language, so the real compiler must
 # reject every one of them. If it ever accepts this, this check means nothing.
@@ -157,7 +166,7 @@ EOF
 # container. `--network none` because a policy compiler needs no network, and the
 # image is already local.
 set +e
-OUT=$("$DOCKER" run --rm --network none --platform "$PLATFORM" \
+OUT=$("$DOCKER" run --pull=never --rm --network none --platform "$PLATFORM" \
         -v "$ROOT:/p:ro" -v "$TMP:/work" "$IMAGE" sh -lc '
   # The SDP image normally has the host tools on PATH already; source the preset
   # only if it does not, so this works on a differently-configured image too.
@@ -190,8 +199,8 @@ OUT=$("$DOCKER" run --rm --network none --platform "$PLATFORM" \
   sz=$(wc -c < /work/gate.bin)
   echo "compiled_bytes=$sz"
   [ "$sz" -gt 0 ] || exit 12
-  if LC_ALL=C grep -q "policy" /work/gate.bin 2>/dev/null; then
-    echo "!! output contains the word policy: the compiler echoed source"
+  if cmp -s /work/gate.bin /p/secpol/gate.pol; then
+    echo "!! compiler output equals the source"
     exit 13
   fi
   exit 0

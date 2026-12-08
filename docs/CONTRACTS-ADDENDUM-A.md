@@ -1,4 +1,4 @@
-# Contract addendum A — `sgate probe` (frozen)
+# `sgate probe` — verification CLI contract
 
 Appends to `docs/CONTRACTS.md` §10. `sabotage.py` needs to prove that a hostile
 blob is rejected by the *exact* layer that is supposed to reject it, without

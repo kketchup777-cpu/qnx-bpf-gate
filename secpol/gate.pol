@@ -1,205 +1,42 @@
-# gate.pol — QNX 8.0 security policy (secpol) for the /dev/can-gate resource manager
+# QNX 8.0 security policy fragment for /dev/can-gate
 # SPDX-License-Identifier: Apache-2.0
 #
-# STATUS: the grammar is compiled. The real secpolcompile from QNX SDP 8.0 accepts
-# this file (exit 0, 1072-byte binary policy container) inside the local qnx-sdp:8.0
-# image, and rejects the invented grammar of the previous revision, which is the
-# negative control in tests/host/secpol_compile.sh. ./eval.sh runs that as
-# `secpol:compiles` and skips it, with a printed reason, on a machine without the
-# image. Constructs are cited line by line below.
+# Compile check: tests/host/secpol_compile.sh. Client grants and binding
+# lookups: tests/host/lint_secpol_class.sh. Neither checks runtime enforcement.
+# Merge this fragment into the system policy; boot and test as described in
+# secpol/README.md before relying on confinement.
 #
-# ENFORCEMENT IS NOT VERIFIED: a compile says this is syntactically a QNX 8.0
-# policy. Whether procnto enforces it, and whether the binding checks in the right
-# paths, needs a booted target — target test T4 (docs/INTEGRATION_PLAN.md §5).
-#
-# The one join between this file and the C binding is checkable on the host and is
-# checked: the permission names in `class can_gate` below must equal the names
-# sg_gate_qnx.c looks up. tests/host/lint_secpol_class.sh enforces that.
-#
-# Grammar sources (QNX SDP 8.0, read 2026-12-08):
-#   language     https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/secpol_language.html
-#   abilities    https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/abilities_reference.html
-#   check/perm   https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_check_permission.html
-#                https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_get_permission.html
-#   no-policy    https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/check_custom_permissions.html
-#   image opts   https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/mkqnximage_secpol.html
-#
-# THE THREE CONSTRUCTS USED, AND WHY EACH ONE IS THE DOCUMENTED FORM
-#
-#   `type sg_gate_t;`                     — "The type statement declares a security
-#   `allow X self:ability { ... };`         type by name" (language page).
-#   `allow_attach X /path;`               — "allows the random process to provide the
-#                                           path /dev/random" (same page). The path may
-#                                           carry a file-type prefix; plain paths are
-#                                           _FTYPE_ANY, which is what resmgr_attach()
-#                                           uses here.
-#   `allow X Y:class perm;`               — "allow ptype ftype : file read;" (same page).
-#   `class can_gate { ... };`             — "class file { read write delete execute };"
-#                                           (same page) plus secpol_get_permission()
-#                                           lookups on the C side.
-#
-# THERE IS NO `deny` STATEMENT in this grammar. A permission that is not granted is
-# not granted; the previous revision of this file invented `deny X -> "/path" { ... }`,
-# `policy { }`, `procmgr { }` and per-type `class { }` blocks, which is why it is
-# marked defect D6 in docs/ARCHITECTURE.md §9. Every restriction below is therefore
-# expressed as an absence, and the absences are spelled out in comments so a reviewer
-# can tell a deliberate omission from a forgotten grant.
-#
-# THREAT MODEL
-#
-#   The infotainment unit is assumed compromised: it runs arbitrary code and must
-#   still be unable to steer the vehicle. Two boundaries stand between it and the
-#   actuator bus, and this policy is the outer one:
-#
-#     inner   the sealed eBPF policy inside can-gate (signature, verifier, VM).
-#             Independent of secpol; runs on the host and on the target.
-#     outer   this file: which client type may open which path, and which of
-#             load / latch / clear it may issue. Enforced by procnto.
-#
-#   What this policy buys: even with the gate's own code compromised, or with a
-#   stolen frame buffer, a client of type sg_infotain_t cannot load a policy, cannot
-#   latch, cannot clear and cannot attach a path. What it does NOT buy is described
-#   under "limits" at the end of the file. Stating that plainly matters more than one
-#   more grant.
+# QNX SDP 8.0 references:
+# https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/secpol_language.html
+# Abilities reference (online reference path, then the page in the installed SDP help):
+# https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/abilities_reference.html
+# https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/abilities.html
+# https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_check_permission.html
+# https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/restrict_permissions_by_object.html
 
-# ---------------------------------------------------------------------------
-# Types
-# ---------------------------------------------------------------------------
-# `sg_gate_t` is both the type of the can-gate process and — because a channel
-# inherits the type of the process that creates it (language page, "Example of an
-# uncompiled policy file") — the type of the three channels it attaches. That is why
-# the object side of every client rule below is sg_gate_t, and why the C side can pass
-# secpol_type_id() as the otype argument of secpol_check_permission().
 type sg_gate_t;
-
-# The untrusted producer: head unit, telemetry relay, anything on the non-safety side.
-type sg_infotain_t;
-
-# The trusted producer: the actuator bridge / chassis sender.
 type sg_chassis_t;
-
-# The operator: sgctl on the target. The only type that may load, latch or clear.
+type sg_infotain_t;
 type sg_admin_t;
+class can_gate { send_chassis send_infotainment observe load latch clear };
 
-# ---------------------------------------------------------------------------
-# Custom class: the gate's own permission vocabulary
-# ---------------------------------------------------------------------------
-# The five names below are exactly the ones sg_gate_qnx.c looks up with
-# secpol_get_permission(NULL, "can_gate", <name>, 0); tests/host/lint_secpol_class.sh
-# compares the two sets and fails if either side drifts. Picking a class name unique to
-# this resource manager is what the language page recommends, so `send` here means
-# "send a CAN frame to the gate", not "send on some socket".
-#
-#   send      open an ingress path and write sg_can_frame_t[] to it
-#   observe   open /dev/can-gate/ctl and read policy info and counters
-#   load      devctl POLICY_LOAD   (verify, then swap the active policy)
-#   latch     devctl PANIC_LATCH   (stop deciding traffic; every frame blocks)
-#   clear     devctl LATCH_CLEAR   (resume under the already-verified policy)
-#
-# Note what is missing: there is no `read` permission. Ingress paths are write-only
-# and replies come back as devctl data, so a client that wants to see other producers'
-# verdicts needs `observe`, which only the operator has.
-class can_gate { send observe load latch clear };
-
-# ---------------------------------------------------------------------------
-# Paths the gate may attach
-# ---------------------------------------------------------------------------
-# resmgr_attach() to a path is refused unless an allow_attach rule names both the
-# process type and the path (language page: "After this policy has been installed in
-# procnto, it is not possible to attach any path that is not explicitly allowed,
-# including procmgr symbolic links"). Three rules, three paths, no wildcard: a
-# wildcard here would let a compromised gate publish anything it likes.
+# The gate publishes three exact paths on one public dispatch channel.
+allow sg_gate_t self:ability { public_channel pathspace };
 allow_attach sg_gate_t /dev/can-gate/ctl;
 allow_attach sg_gate_t /dev/can-gate/in/chassis;
 allow_attach sg_gate_t /dev/can-gate/in/infotainment;
 
-# ---------------------------------------------------------------------------
-# Clients may connect to the gate's channels
-# ---------------------------------------------------------------------------
-# Connecting is a separate permission (`channel connect`) from what the client may
-# then do, and by default nobody may connect to a channel whose type is not `default`.
-# All three client types need it; the operator needs it to reach /dev/can-gate/ctl.
+# Connecting to the channel does not authorize a gate operation.
 allow { sg_chassis_t sg_infotain_t sg_admin_t } sg_gate_t:channel connect;
 
-# ---------------------------------------------------------------------------
-# Who may send frames
-# ---------------------------------------------------------------------------
-# Both producer types receive `send` and nothing else. One statement per type, because
-# the rule set is the documentation: reading it tells you a producer never has
-# observe/load/latch/clear, rather than making you look up a permission mask.
-allow sg_chassis_t  sg_gate_t:can_gate send;
-allow sg_infotain_t sg_gate_t:can_gate send;
+# The driver checks the node-specific permission at open and again at write,
+# against the type of the gate, not the inode or a type in the frame payload.
+allow sg_chassis_t sg_gate_t:can_gate send_chassis;
+allow sg_infotain_t sg_gate_t:can_gate send_infotainment;
 
-# HONEST LIMIT: with a single `send` permission, this layer does not by itself say
-# "chassis may send but infotainment may not" — both hold the same permission on the
-# same channel type. What separates them is the *path*: each producer is launched
-# against its own ingress path (docs/ARCHITECTURE.md §6.2), the gate records ingress
-# from the attribute of the path the client opened and never from frame content
-# (§4, [C7]), and the sealed policy's `field=ingress` rule then decides.
-#
-# The refinement that would push the distinction down into procnto is documented and
-# deliberately not taken yet: attach each ingress path with its own channel type
-# (`allow_attach sg_gate_t /dev/can-gate/in/chassis sg_in_chassis_t;` — the language
-# page's "Specifying a channel type" form) and pass that type as the otype argument of
-# secpol_check_permission(). It changes what the C binding must pass, so it is a T4
-# decision, not something to guess here.
-
-# ---------------------------------------------------------------------------
-# Who may operate the gate
-# ---------------------------------------------------------------------------
-# Four separate statements rather than one mask, so the load/latch/clear split stays
-# visible: `clear` is what turns traffic back on after a restart [C9], and it is worth
-# being able to see at a glance that only sg_admin_t holds it.
+# Opening ctl and querying policy info or stats requires observe. Mutations
+# additionally require a writable OCB and the corresponding command grant.
 allow sg_admin_t sg_gate_t:can_gate observe;
 allow sg_admin_t sg_gate_t:can_gate load;
 allow sg_admin_t sg_gate_t:can_gate latch;
 allow sg_admin_t sg_gate_t:can_gate clear;
-
-# ---------------------------------------------------------------------------
-# Abilities the gate needs
-# ---------------------------------------------------------------------------
-# Only one ability is granted, and it maps to one call:
-#
-#   pathspace   resmgr_attach()/secpol_resmgr_attach() publishing a name in the
-#               path space (abilities reference: "register names in the path space by
-#               calling resmgr_attach()").
-#
-# Deliberately absent, each for a reason:
-#
-#   io          no device access: frames arrive over IPC, never from a driver.
-#   interrupt   no InterruptAttach*(): the gate is a message server.
-#   mem_phys    no mmap_device_memory()/mmap_device_io().
-#   priority    the gate runs one thread at SCHED_FIFO 63. The abilities reference
-#               defines `priority` as the ability to go *above* the unprivileged
-#               maximum, which is usually 63, so setting 63 needs no grant
-#               (docs/ARCHITECTURE.md §6.2). If procnto is later started with a lower
-#               -P, add `priority` here in the same statement rather than raising -P.
-#   spawn/exec  nothing is started after boot; a compromised gate cannot become a shell.
-#   settypeid   a compromised gate cannot relabel itself or its children.
-#   mac_policy  a compromised gate cannot replace this policy.
-allow sg_gate_t self:ability { pathspace };
-
-# ---------------------------------------------------------------------------
-# Abilities the producers need
-# ---------------------------------------------------------------------------
-# None. A producer opens a path that already exists and writes to it; neither the
-# `public_channel` ability (creating a channel without _NTO_CHF_PRIVATE) nor
-# `channel_connect` (the ability form of the connect rule above) is required, because
-# the connect rule is stated as a rule. Leaving this list empty is the point: the
-# infotainment partition is a writer and nothing else.
-
-# ---------------------------------------------------------------------------
-# Limits of this file — read before quoting it
-# ---------------------------------------------------------------------------
-# 1. Compiled, not enforced. secpolcompile accepts this file on its own (see the
-#    STATUS note at the top), but the policy that ships is the *merged* one from
-#    the learning run, and that file is the one that has to compile and boot. No
-#    enforcement claim is made until T4 runs.
-# 2. File access is not governed here. That the gate may read its pinned key and its
-#    boot policy (/etc/sealed-sdv/**) is a filesystem-permission question plus, if
-#    wanted, a `mount_point` rule; secpol abilities do not decide it.
-# 3. HAM is not governed here. sg-ham-arm [C5] connects to the HAM channel owned by
-#    another process; that needs an allow rule in the bootable policy, which comes from
-#    the learning run (T4) together with the rest of the system (sshd, networking, the
-#    login shell's settypeid for the four types above). See secpol/README.md §3.
-# 4. Same-path producers are not separated; see the HONEST LIMIT note above.

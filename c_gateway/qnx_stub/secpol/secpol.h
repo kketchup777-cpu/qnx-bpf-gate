@@ -3,8 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * HOST-ONLY SHIM for the QNX 8.0 security-policy client library (libsecpol),
- * which is what makes the can_gate class of integration plan C11 real. Never
- * included in a QNX build.
+ * used by the gate to check can_gate permissions. Never included in a QNX build.
  *
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_resmgr_attach.html
  *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_get_permission.html
@@ -15,8 +14,8 @@
  *
  *  - secpol_resmgr_attach() is resmgr_attach() plus policy-derived
  *    permissions/ownership/ACLs, and "if there is no security policy file,
- *    secpol_resmgr_attach() behaves the same as resmgr_attach()". So the gate
- *    attaches through it unconditionally and still runs on an open system.
+ *    secpol_resmgr_attach() behaves the same as resmgr_attach()". The gate
+ *    uses ordinary resmgr_attach() and requires a policy.
  *  - secpol_get_permission() "returns a permission object that
  *    secpol_check_permission() uses", and by default succeeds even with no
  *    policy in use; with a policy in force an unknown class/permission is
@@ -27,9 +26,7 @@
  *    EPERM/EINVAL on failure. The gate treats every non-zero result as denied
  *    and never distinguishes the errno, because the docs say "in most cases,
  *    all errors should be treated identically".
- *  - otype is the object type the permission acts on. This project passes 0
- *    (no per-object restriction) everywhere, since can_gate permissions are
- *    process-level capabilities rather than per-device ones.
+ *  - otype is the object type the permission acts on: sg_gate_t for all nodes.
  */
 #ifndef SG_QNX_STUB_SECPOL_SECPOL_H
 #define SG_QNX_STUB_SECPOL_SECPOL_H
@@ -43,15 +40,17 @@
 typedef struct sg_stub_secpol_file secpol_file_t;
 typedef struct sg_stub_secpol_permission secpol_permission_t;
 
-/* Flags for secpol_get_permission(); the gate passes 0. */
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_get_permission.html */
 enum secpol_get_permission_flags_e {
-    SECPOL_GET_PERMISSION_NONE = 0
+    SECPOL_PERM_STRICT = 1
 };
+/* https://www.qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/secpol_get_type_id.html */
+#define SECPOL_INVALID_TYPE UINT32_MAX
+uint32_t secpol_get_type_id(secpol_file_t *handle, const char *name);
 
 /* Flags for secpol_open(), VERIFIED against the real <secpol/secpol.h>:
  *   secpol_open(const char *path__, uint32_t flags__)
- * Pass NULL + SECPOL_USE_AS_DEFAULT so every process shares one policy file
- * instead of each opening it separately. */
+ * SECPOL_USE_AS_DEFAULT sets the process default. */
 enum secpol_open_flags_e {
     SECPOL_OPEN_NONE = 0,
     SECPOL_USE_AS_DEFAULT = 1

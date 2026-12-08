@@ -2,9 +2,6 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Integration plan C4 acceptance: "on host `sgsend --dry-run` encodes fixtures/
- * frames byte-identically to `sgate sim`'s parser (new C unit test)".
- *
  * Why this test exists rather than a comment saying the two agree: the target
  * sends frames through sgsend and the host demo sends the same file through
  * sgate sim. If the two parsers ever drifted, every host measurement would stop
@@ -37,6 +34,8 @@ static const char *const CORPUS[] = {
     "{\"cid\":416,\"dlc\":8,\"flags\":0,\"seq\":3,\"data\":\"0000000000000000\"}",
     "{\"cid\":2047,\"dlc\":8,\"flags\":0,\"seq\":4,\"data\":\"deadbeefdeadbeef\"}",
     "{\"cid\":1,\"dlc\":2,\"flags\":0,\"seq\":5,\"data\":\"0102\"}",
+    /* Replay metadata cannot override the chassis path used by sgsend. */
+    "{\"cid\":288,\"dlc\":2,\"flags\":0,\"seq\":9,\"port\":2,\"data\":\"abcd\"}",
     /* malformed: dlc past CAN 2.0B */
     "{\"cid\":288,\"dlc\":9,\"flags\":0,\"seq\":6,\"data\":\"000000000000000000\"}",
     /* malformed: id above the 29-bit mask */
@@ -150,8 +149,8 @@ int main(int argc, char **argv)
 
     /* Positive controls: the corpus really did contain both outcomes, so a
      * "compared == 0" pass cannot masquerade as success. */
-    CHECK_MSG(compared >= 5u, "expected at least 5 encodable frames in the corpus");
-    CHECK_MSG(refused >= 3u, "expected at least 3 malformed frames to be refused");
+    CHECK_EQ_INT(compared, 7u);
+    CHECK_EQ_INT(refused, 4u);
 
     /* The summary line reports the same split. */
     {

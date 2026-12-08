@@ -2,16 +2,13 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Integration plan C4 (defect D7).
- *
  * Usage:  sgsend PORT FRAMES.jsonl [--dry-run] [--limit N]
  *
  *   PORT is `chassis` or `infotainment`, which map to
  *   /dev/can-gate/in/chassis and /dev/can-gate/in/infotainment. The *path* the
  *   frames are written to is what gives them their sender identity: the resource
  *   manager stamps the port into the evaluation context, so a policy can tell a
- *   chassis frame from an infotainment frame that carries identical bytes
- *   (integration plan C7).
+ *   chassis frame from an infotainment frame that carries identical bytes.
  *
  *   --dry-run parses and encodes but writes nothing, printing one line per frame
  *   as `<port> <can_id_hex> <dlc> <data_hex>`. That mode is what the host parity
@@ -154,7 +151,7 @@ int main(int argc, char **argv)
             (void)fprintf(stderr,
                           "sgsend: cannot open %s: %s\n"
                           "  is can-gate running, and does your secpol type have\n"
-                          "  send_chassis/send_infotain on class can_gate?\n",
+                          "  the corresponding send_chassis or send_infotainment permission?\n",
                           node, strerror(errno));
             (void)fclose(f);
             return SG_EXIT_FAIL;

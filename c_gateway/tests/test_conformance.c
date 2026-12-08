@@ -11,7 +11,7 @@
  *     contract is ambiguous or one side is wrong, and both are reported.
  *
  *  2. Gate lifecycle invariants from docs/CONTRACTS.md §6 and sg_gate.h:
- *     init blocks everything, a rejected load latches, the latch is idempotent,
+ *     init blocks everything, a rejected load preserves state, the latch is idempotent,
  *     recovery needs the token, counters are monotonic and mutually exclusive,
  *     and two identical runs produce byte-identical telemetry.
  */
@@ -889,9 +889,8 @@ static void test_gate_load_rejections(void)
     sg_gate_init(&g);
     CHECK(sg_gate_load_policy(&g, sealed, len) != 0);
 
-    /* Tampered payload -> the load fails and the REJECTION IS COUNTED, but the
-     * gate does NOT latch and the (empty) policy state is untouched: C6 keeps a
-     * failed update from stopping traffic. */
+    /* A tampered payload increments the rejection count without latching
+     * the gate or changing the (empty) policy state. */
     sg_gate_init(&g);
     CHECK_EQ_INT(sg_gate_bind_signer(&g, pub), 0);
     {

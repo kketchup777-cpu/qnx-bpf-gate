@@ -1,22 +1,8 @@
 #!/bin/sh
 # secpol_compile.test.sh - the compile gate must be able to say no.
 #
-# A checker whose only visible outcome is "PASS" is indistinguishable from `true`.
-# This test drives secpol_compile.sh against throwaway policy trees and asserts the
-# exit status it returns for each, the same way audit_4_6_i.test.sh drives the
-# §4.6(i) audit.
-#
-# The two halves that matter, and why they are separate cases:
-#
-#   * a policy the real compiler rejects must FAIL the gate -- otherwise the gate
-#     would bless any file at all;
-#   * the negative control must be the thing that catches it -- a gate that passes
-#     because its own control also compiled is a gate with no control.
-#
-# The second case is the one this file exists for. It is simulated by feeding the
-# gate a control that the real compiler *accepts* (a valid policy), which is exactly
-# what a broken control looks like from the outside: a positive that compiles and a
-# "negative" that also compiles.
+# Compile real and malformed inputs, verify that the negative control ran, and
+# distinguish compiler unavailability from a failed policy compile.
 #
 # Skips (exit 3) are reported as skips, never as passes: on a machine without the
 # SDP image this test can prove nothing about the policy, and says so.
@@ -91,32 +77,17 @@ expect 1 "a policy in an invented grammar fails" "$GATE" "$TMP/broken"
 make_root prose 'This file explains the policy but is not one.'
 expect 1 "prose fails" "$GATE" "$TMP/prose"
 
-# An empty policy file. Measured, not assumed: secpolcompile rejects it with
-# "warning: empty policy" and exit 1, so the gate must fail it too. (The first
-# version of this case asserted success because a policy with no rules sounded
-# legal; running the real compiler is what settled it.)
+# secpolcompile rejects an empty policy.
 make_root empty ''
 expect 1 "an empty policy is rejected" "$GATE" "$TMP/empty"
 
-# --- 3. the gate must fail when its OWN control compiles ------------------
-# Simulated by pointing the gate at a tree whose "negative control" the compiler
-# accepts. There is no flag for this, so the mechanism is: run the gate with a
-# broken image that has the real compiler (it must then reject the control, i.e.
-# behave normally) and assert the normal path; and separately assert that the gate
-# reports FAIL, not OK, whenever the container exits non-zero for any reason.
-#
-# The honest version of this case: a gate that returns 0 must have BOTH halves --
-# so a run that only got the positive right cannot produce exit 0. Exercised by
-# feeding a policy that compiles and checking the control still ran in the log.
+# The gate's successful output must include a nonzero negative-control status.
 if [ -n "$ROOT" ]; then
   n=$((n + 1))
-  set +e
-  out=$("$GATE" "$ROOT" 2>&1)
-  set -e
-  if [ "$?" = 0 ]; then :; fi
-  if printf '%s' "$out" | grep -q 'negative_exit='; then
+  rc=0; out=$("$GATE" "$ROOT" 2>&1) || rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -Eq '^ +negative_exit=[1-9][0-9]*$'; then
     printf '  [ok] the negative control actually ran\n'
-  elif printf '%s' "$out" | grep -q 'SKIPPED'; then
+  elif [ "$rc" -eq 3 ]; then
     printf '  [skip] the negative control (no SDP image)\n'
     skips=$((skips + 1))
   else

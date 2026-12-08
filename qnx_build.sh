@@ -2,7 +2,7 @@
 # qnx_build.sh — cross-build the Sealed-SDV gateway for QNX 8.0 aarch64le.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Contract (see docs/CONTRACTS.md §1, slice F):
+# Build contract:
 #
 #   * POSIX sh, `set -eu`.
 #   * Host-verifiable: `sh -n qnx_build.sh` must pass, and running it on a
@@ -38,12 +38,19 @@ set -eu
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$REPO_DIR"
 
-# Default to the locally-built SDP image when it is present (Neon built
-# qnx-sdp:8.0 on 2026-12-07), otherwise the upstream docker-mac image. The local
-# image holds licensed QNX material and must never be pushed or published.
+# Prefer the licensed, local-only SDP image. Never publish this image.
 DEFAULT_SDP_IMAGE=gitlab.com/qnx/projects/docker-mac
-if docker image inspect qnx-sdp:8.0 >/dev/null 2>&1 || \
-   /usr/local/bin/docker image inspect qnx-sdp:8.0 >/dev/null 2>&1; then
+# Docker 29 resolves a short name for `run` but not for `image inspect`, so also
+# try the fully-qualified form. Without this the build picks the upstream image on
+# a machine that already has the local one, and then tries to pull it.
+image_present() {
+    "$1" image inspect "$2" >/dev/null 2>&1 && return 0
+    case $2 in */*) return 1 ;; esac
+    "$1" image inspect "docker.io/library/$2" >/dev/null 2>&1
+}
+
+if image_present docker qnx-sdp:8.0 || image_present /usr/local/bin/docker qnx-sdp:8.0 ||
+   image_present /Applications/Docker.app/Contents/Resources/bin/docker qnx-sdp:8.0; then
     DEFAULT_SDP_IMAGE=qnx-sdp
     DEFAULT_SDP_TAG=8.0
 else
@@ -100,7 +107,7 @@ if [ -z "$DOCKER" ]; then
     skip "docker sock present but no docker CLI found (looked on PATH and in the Docker Desktop app bundle)"
 fi
 
-# A socket file exists while the daemon is stopped (this MacBook's state): check
+# A socket file exists while the daemon is stopped (common on macOS): check
 # the daemon, not the socket.
 if ! "$DOCKER" info >/dev/null 2>&1; then
     skip "docker sock absent/not serving ($DOCKER_SOCK present but 'docker info' failed) — start Docker Desktop, then re-run"
@@ -123,7 +130,7 @@ esac
 if command -v qcc >/dev/null 2>&1; then
     MODE=native
     say "toolchain: native qcc on PATH"
-elif "$DOCKER" image inspect "$SDP_IMAGE:$SDP_TAG" >/dev/null 2>&1; then
+elif image_present "$DOCKER" "$SDP_IMAGE:$SDP_TAG"; then
     MODE=docker
     say "toolchain: docker image present locally"
 elif [ "$QNX_PULL" = 1 ]; then
@@ -191,7 +198,7 @@ run_in_sdp() {
 # Pre-flight the *inside* of the image. A container that runs but carries no
 # QNX SDK must produce an actionable message, not a raw
 # "can't open .../qnxsdp-env.sh". This is the case a half-configured
-# docker-mac image hits, and the case Neon asked to fail cleanly on.
+# docker-mac image hits, and the case that must fail cleanly.
 if [ "$MODE" = docker ]; then
     set +e
     PREFLIGHT=$("$DOCKER" run --rm --platform linux/amd64 \
@@ -248,7 +255,7 @@ mkdir -p "$OBJ" "$STAGE/bin" "$STAGE/secpol" "$STAGE/lib" "$STAGE/etc/sealed-sdv
 # --- cross-compile -----------------------------------------------------------
 # Makefile.qnx excludes sg_gate_posix.c (host driver) and includes the QNX
 # driver; C99, -Wall -Wextra -Werror, aarch64le.
-# `install` builds everything (resmgr + the C4/C5 tools) and stages the whole
+# `install` builds everything (resource manager and its three clients) and stages the whole
 # tree, so the demo does not need a second manual copy step.
 make -f Makefile.qnx \
     QCC=qcc \
@@ -274,10 +281,10 @@ else
     say "note: no readelf in the SDP environment; skipped (non-fatal)"
 fi
 say ""
-say "== dynamic section (must be empty: static link) =="
+say "== target shared-library dependencies =="
 if [ -n "$READELF" ]; then
     "$READELF" -d "$STAGE/bin/can-gate" 2>/dev/null | sed -n "1,20p" \
-        || say "no dynamic section (expected for a statically linked QNX binary)"
+        || say "no dynamic section reported"
 fi
 
 # --- stage policy + secpol ---------------------------------------------------

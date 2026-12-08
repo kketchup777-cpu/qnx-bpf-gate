@@ -1,9 +1,6 @@
-# Sealed-SDV binding contracts (frozen)
+# Sealed-SDV wire formats and CLI contracts
 
-Anything in this file is **frozen**: parallel implementation slices are written
-against it, and `eval.sh` + both unit-test suites pin it. If a change is
-genuinely required, change this file first, then both sides, then re-run
-`./eval.sh`.
+The host compiler and gateway share the formats below. `./eval.sh` checks that a policy produced in Rust loads in C and that both implementations agree on the cryptographic test vectors.
 
 Everything here is application logic of *our own* gateway. No metric in this
 repository measures QNX-provided software (kernel, io-sock, filesystem) — see
@@ -11,21 +8,9 @@ repository measures QNX-provided software (kernel, io-sock, filesystem) — see
 
 ---
 
-## 1. Ownership map
+## 1. Implementations
 
-| Path | Owner slice | Notes |
-|---|---|---|
-| `c_gateway/include/*.h` | **frozen contract** | do not edit without a contract change |
-| `c_gateway/src/sg_crc32.c` `sg_sha256.c` `sg_sha512.c` `sg_ed25519.c` `sg_sign.c` | slice A (crypto) | C99, no allocation, no globals |
-| `c_gateway/src/sg_vm.c` | slice B (VM) | load / verify / exec |
-| `c_gateway/src/sg_gate.c` `sg_gate_posix.c` `sg_main.c` | slice C (gate) | state machine + host driver |
-| `c_gateway/src/sg_gate_qnx.c` | slice D (QNX) | `#ifdef __QNX__`, resmgr/io_write/devctl/SCHED_FIFO/ham |
-| `rust_cli/src/*.rs` | slice E (host CLI) | std only, zero crates |
-| `dbc/` `secpol/` `qnx_build.sh` `Makefile.qnx` | slice F (target) | QNX-side build + policy files |
-| `eval.sh` `sabotage.py` `Makefile` `docs/` | orchestrator | |
-
-Slice owners never edit another slice's files. Shared headers are edited only
-by the orchestrator.
+`c_gateway/include/` defines the wire structures. `rust_cli/` produces sealed policies; `c_gateway/src/sg_sign.c`, `sg_vm.c` and `sg_gate.c` validate and apply them. The host simulator and QNX resource manager call the same gate core. On QNX, `sg_gate_qnx.c` binds that core to `write()` and `devctl()`.
 
 ---
 
@@ -80,8 +65,7 @@ signer → signature → attestation blob lengths.
 ## 4. Ed25519 / SHA / CRC golden vectors
 
 Both the C suite and the Rust suite assert these byte-for-byte.
-`fixtures/golden_crypto.json` is generated once by the C implementation and
-consumed as a read-only truth table by both suites.
+`fixtures/gen_golden.py` generates `fixtures/golden_crypto.json` independently of the C and Rust implementations. Both suites read the same vectors.
 
 * `SHA-256("")` = `e3b0c442...b855`
 * `SHA-256("abc")` = `ba7816bf...15ad`
@@ -98,8 +82,7 @@ Registers `r0..r10`; `r0` return, `r1` frame context (read-only, 16 bytes),
 `r10` frame pointer (read-only), `r2..r9` scratch. Stack: exactly 512 bytes
 below `r10`, access via negative offsets within `[-512, -1]`, `DW` accesses
 must be 8-byte aligned, `H` 2-byte aligned. No calls to host code: `CALL`
-takes a helper id in `imm` and must be `0` (`unknown_id`) or `1`
-(`payload_u64`).
+takes a helper id in `imm`: `0` (`unknown_id`), `1` (`payload_u64`) or `2` (`ingress`, §6a).
 
 `unknown_id(can_id)` returns the id class (`SG_CAN_ID_CLASS_*`).
 `payload_u64(off)` with `off in 0..=7` returns the little-endian 8-byte window
@@ -110,8 +93,7 @@ outside the program, any backward jump or backward call target, last
 instruction not `EXIT`, unreachable instruction, out-of-range or misaligned
 stack access, `CALL` with an unregistered helper id, any store into the frame
 context (`ST`/`STX` whose base is `r1`), division/modulo by immediate 0,
-shift count >= 64, and a program that never reads the frame (grant rule:
-at least one `LDX`/`ST*` with `src == r1`, or at least one `CALL`).
+and invalid immediate shifts. Its grant check looks for a context-register use or registered helper call; it does not prove that a policy checked any particular payload field.
 
 Runtime faults: budget exhausted, stack bounds, context read out of range,
 `ALU` division by a runtime zero, helper id out of range, return value outside
@@ -143,7 +125,7 @@ executor's job.
 
 ## 6. Telemetry JSON line
 
-Exactly one line per ingested frame, keys in this order, integers only:
+A telemetry record for a decoded frame starts with these integer fields:
 
 ```json
 {"v":1,"cid":291,"dlc":8,"verdict":1,"rule":2,"insn":37,"policy":3735928559,"gen":4,"accepted":12,"blocked":3,"dropped":0,"faults":0,"tamper":0,"latched":0,"runs":4,"panics":0}
@@ -152,7 +134,7 @@ Exactly one line per ingested frame, keys in this order, integers only:
 `tamper` counts rejected policy loads (signature/CRC/verifier), `runs` counts
 accepted ones, `panics` counts latch fires, `gen` is `generation`.
 
-## 6a. Sender identity is the path, not the bytes (C7)
+## 6a. Ingress is the opened path, not the bytes
 
 There is one gate and three nodes:
 
@@ -162,6 +144,8 @@ There is one gate and three nodes:
 | `/dev/can-gate/in/infotainment` | `write()` frames | 2 |
 | `/dev/can-gate/ctl` | `devctl()` only | — (writes `EACCES`) |
 
+The QNX gateway requires an installed security policy and verifies it is running as `sg_gate_t` before serving these paths. It does not fall back to an untyped open-image mode.
+
 `ingress` is a property of the node the writer **opened**, recovered from the
 per-node `iofunc_attr_t` behind the default OCB. It is never read from frame
 bytes and never from `ctp->info.pid`, both of which the sender controls or can
@@ -169,19 +153,15 @@ influence. Port `0` means *unbound*: no path, no proven identity. No attached
 node ever reports `0`.
 
 Policies read it with `field=ingress` in a spec, which compiles to helper
-`SG_HELPER_INGRESS` (`call 2`), **not** a context load. It takes no argument and
-deliberately does **not** satisfy the grant rule, because knowing who sent a
-frame is not the same as having inspected it.
+`SG_HELPER_INGRESS` (`call 2`), **not** a context load. It takes no argument. A policy that checks ingress still needs a separate check if its decision depends on a payload value.
 
 `steer_guard.spec` rule 2 is `field=ingress op=ne value=1 action=block`, so
 anything that is not the chassis fails closed, including unbound. The v1 policy
 without that rule is kept as `steer_guard_v1.spec`.
 
-Frame JSONL may carry an optional `"port"` key; absent means unbound. Telemetry
-from the resmgr appends `"port"` and `"len"`; the host-only entry points omit
-them so every pre-C7 golden vector stays byte-identical.
+Frame JSONL for the host simulator may carry a `"port"` key; absent means unbound. Port-aware telemetry includes `"port"` and `"len"` (payload length). Recorded target lines can identify a port even if they do not contain payload bytes. A viewer must not invent a value for missing payload data. On QNX the writer does not supply the port in the frame: the gate derives it from the opened node. Whether a typed process is denied the other node remains a separate target test.
 
-## 6b. Policy load: verify-then-swap (C6, reverses D1)
+## 6b. Policy load: verify-then-swap
 
 `sg_gate_load_policy()` validates a candidate envelope **entirely inside a
 staging buffer** and swaps only after every layer passes:
@@ -208,7 +188,7 @@ nothing valid to re-enable.
 `sg_gate_latch_clear()` re-enables it. Clearing is only possible with
 `SG_LATCH_CLEAR_TOKEN`.
 
-## 6c. Restart re-verifies the last known good policy (C9)
+## 6c. Restart re-verifies the last known good policy
 
 An accepted load mirrors itself to a last-known-good file (`/dev/shmem/sealed-sdv.lkg`
 on QNX, `--lkg PATH` on the host) plus a `.epoch` sidecar. On start:
@@ -224,7 +204,7 @@ otherwise:                 -> RESTART: re-verify through sg_gate_load_policy()
 
 The epoch is bumped **before** verification so a corrupt LKG that crashes the
 gate cannot demote the next start back to "first boot". A rejected LKG leaves
-the gate with no program: blocked, latched, and the rejection counted.
+the gate with no program: blocked, latched, and the rejection counted. This epoch tracks process starts, not policy versions. It does not prevent reloading an older, correctly signed policy.
 
 A restart always latches. Traffic resumes only when an operator issues
 `CLEAR` with the token, which is the same gate an operator already owns.
@@ -257,7 +237,7 @@ rule unknown_id        id=*     field=none  op=ne value=0    action=block
 rule throttle_limit    id=0x130 field=u8@0  op=gt value=200 action=block
 ```
 
-* `field` ∈ `dlc`, `flags`, `id`, `u8@N`, `u16@N`, `u32@N`, `u64@N`, `none`.
+* `field` ∈ `dlc`, `flags`, `id`, `ingress`, `u8@N`, `u16@N`, `u32@N`, `u64@N`, `none`.
   `@N` is a byte offset into `data[]`, `0 <= N < 8`, and `N + size <= 8`.
 * `op` ∈ `eq ne gt ge lt le sgt sge slt sle`.
 * `action` ∈ `pass`, `block` (rule fires => that verdict).
@@ -281,6 +261,7 @@ sealed-gate-cli compile --spec <s> --key <priv> --out <sealed>
 sealed-gate-cli verify  --sealed <f> --pub <f> [--json]
 sealed-gate-cli attack  --out <jsonl> --count <n> --seed <n> [--profile mix|spoof|flood|malformed]
 sealed-gate-cli view    --telemetry <jsonl> [--once] [--json <out.json>]
+sealed-gate-cli view    --telemetry <jsonl> --html <out.html> [--spec <s>]
 sealed-gate-cli selftest
 ```
 

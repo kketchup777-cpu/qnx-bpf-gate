@@ -20,14 +20,14 @@ node_modules/
 .env
 
 # QNX cross-build output. Contains licensed QNX objects/binaries: NEVER commit,
-# never publish. (Neon, 2026-12-07: qnx-sdp:8.0 is a local-only image.)
+# never publish. The licensed SDP image is local only.
 build-qnx/
 staging/
 *.sealed
 keys/
 output/
 ifs.bin
-# T2 target work area: ssh keys and generated QNX images (licensed material)
+# Target work area: SSH keys and generated QNX images (licensed material)
 target-work/
 *.pub
 id_ed25519*
@@ -39,7 +39,7 @@ id_ed25519*
 *.a
 tailout.txt
 
-# Agent harness state (goal files, workflow stages): local only, never published
-.pipi/
-# Generated from docs/DEMO.md for the demo-video tool; never committed
+# Local workspace state
+.pipi
+# Generated recording storyboard
 docs/demo.storyboard.yaml

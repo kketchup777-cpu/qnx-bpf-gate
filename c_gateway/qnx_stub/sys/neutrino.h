@@ -39,9 +39,7 @@
  * driver has not set IOFUNC_OCB_T, and <sys/resmgr.h> falls back to `void` only
  * if nothing defined it first. The gate keeps no extra per-OCB fields, so it
  * wants the LIBRARY OCB -- the one whose ->attr tells io_write() which node it
- * was called on (C7). The stub previously forced `void`, which is why the host
- * build could not read ocb->attr even though the target build can. Keep the
- * #ifndef guard: if the SDP already defined it, its definition wins. */
+ * was called on. Keep the #ifndef guard so an explicit override wins. */
 #ifndef IOFUNC_OCB_T
 #  define IOFUNC_OCB_T struct _iofunc_ocb
 #endif
@@ -51,7 +49,7 @@
 /* Real <sys/iofunc.h> sets RESMGR_HANDLE_T to IOFUNC_ATTR_T (the iofunc_attr_t),
  * with <sys/resmgr.h> falling back to `void` only when nothing defined it. The
  * connect `open` slot takes this, so a `void` fallback makes the host build
- * disagree with the target about the handler signature (C11 hit exactly that). */
+ * disagree with the target about the handler signature. */
 #ifndef RESMGR_HANDLE_T
 #  define RESMGR_HANDLE_T iofunc_attr_t
 #endif

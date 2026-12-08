@@ -2,12 +2,12 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-//! Plan item C10; the specification is `docs/ARCHITECTURE.md` §8. The output is
+//! The specification is `docs/ARCHITECTURE.md` §8. The output is
 //! one file with no external asset of any kind — no web font, no script, no
 //! image, no stylesheet link. That is the delivery constraint, not minimalism:
 //! the page is rendered on a host that may have no network and opened on a
 //! laptop that may have no network, often from a telemetry file pulled off the
-//! target with `scp` (`INTEGRATION_PLAN.md` T5).
+//! target by copying the JSONL file over and rendering it here.
 //!
 //! # The rule this module exists to obey
 //!
@@ -50,7 +50,7 @@ use std::path::Path;
 /// CAN id of the steering torque request the picture is about.
 pub const STEER_ID: u32 = 0x120;
 
-/// Port numbers as C7 defines them (`ARCHITECTURE.md` §5.1, helper 2).
+/// Ingress port numbers from the ABI (`ARCHITECTURE.md` §5.1, helper 2).
 pub const PORT_CHASSIS: u32 = 1;
 pub const PORT_INFOTAINMENT: u32 = 2;
 pub const PORT_UNBOUND: u32 = 0;
@@ -68,9 +68,8 @@ const DROP_BAND_PCT: f64 = 13.0;
 /// states the stride when it samples.
 const MAX_MARKS: usize = 1400;
 
-/// What the header says when no `--target` was given. The gateway has a POSIX
-/// host mode, and a dashboard that claimed QNX for a host run would be wrong.
-pub const DEFAULT_TARGET: &str = "host build of sgate (POSIX simulator)";
+/// Neither the record format nor the machine rendering it identifies the producer.
+pub const DEFAULT_TARGET: &str = "source not specified";
 
 /// How many blocked marks carry their rule id before the labels stop (the video
 /// frame needs a handful of legible ones, not a wall of text).
@@ -223,9 +222,7 @@ pub struct Inputs<'a> {
     /// `--refresh-s`. A configured poll period the operator chose, never a
     /// measurement; `meta refresh` is the only self-update that needs no script.
     pub refresh: Option<u32>,
-    /// Where the telemetry came from, printed in the header. Defaults to the host
-    /// simulator: a page that claimed QNX and QEMU for a host run would be
-    /// inaccurate in exactly the way the compliance document forbids.
+    /// Known provenance, if available. Never infer a source OS from a record.
     pub target: Option<&'a str>,
 }
 
@@ -539,6 +536,8 @@ enum Band<'a> {
     Known(&'a SpecLink, &'a LimitRule),
     /// A spec was given but it is not this policy. Drawing its limit would lie.
     OtherPolicy(&'a SpecLink),
+    /// The supplied policy matches but does not define a steering limit.
+    NoLimit,
     /// No spec at all.
     NoSpec,
 }
@@ -558,7 +557,8 @@ fn band<'a>(input: &'a Inputs) -> Band<'a> {
             let matches = input.records.iter().any(|r| r.policy == link.policy_hash);
             match (matches, link.limit.as_ref()) {
                 (true, Some(limit)) => Band::Known(link, limit),
-                _ => Band::OtherPolicy(link),
+                (true, None) => Band::NoLimit,
+                (false, _) => Band::OtherPolicy(link),
             }
         }
     }
@@ -728,8 +728,8 @@ fn write_gate(out: &mut String, input: &Inputs, s: &Series, band: &Band) {
     let lead = match band {
         Band::Known(_, l) => std::format!(
             "Every steering request on CAN id 0x120 in this file, in line order. \
-The dashed limit is {} from rule {} ({}) in {}. Frames above it stop on the GATE \
-rail; frames below it continue into the delivered lane.",
+The dashed limit is {} from rule {} ({}) in {}. Only passed requests reach the \
+delivered lane; the gate can also refuse an in-range request.",
             l.value,
             l.rule_index,
             esc(&l.rule_name),
@@ -742,6 +742,7 @@ another policy, so the limit that governed these frames is not known here.",
             esc(input.spec_name.as_deref().unwrap_or("the spec")),
             hash_text(link.policy_hash)
         ),
+        Band::NoLimit => "The matching policy has no steering torque limit. Requests and verdicts are shown without a limit line.".to_string(),
         Band::NoSpec => "Every steering request on CAN id 0x120 in this file, in \
 line order. No limit is drawn because no policy spec was supplied; pass --spec to \
 show the boundary the gate was enforcing."
@@ -885,7 +886,7 @@ fn write_legend(out: &mut String, input: &Inputs, s: &Series) {
         let _ = writeln!(
             out,
             "<span class=\"k\"><svg width=\"16\" height=\"10\" aria-hidden=\"true\">\
-<circle cx=\"8\" cy=\"5\" r=\"3.6\" class=\"p0\"/></svg>no port data &middot; pre-C7 file</span>"
+<circle cx=\"8\" cy=\"5\" r=\"3.6\" class=\"p0\"/></svg>no port field in telemetry</span>"
         );
     }
     let _ = writeln!(
@@ -1295,7 +1296,7 @@ fn write_state_notes(out: &mut String, input: &Inputs, s: &Series, band: &Band) 
     }
     if s.value_missing > 0 {
         notes.push(std::format!(
-            "{} 0x120 line(s) carry no data field, so the requested value is unknown and they are not plotted.",
+            "{} steering request(s) have fewer than two recorded payload bytes. Their torque is unknown and is not plotted.",
             s.value_missing
         ));
     }
@@ -1304,7 +1305,7 @@ fn write_state_notes(out: &mut String, input: &Inputs, s: &Series, band: &Band) 
     }
     if s.lines_with_port == 0 && !input.records.is_empty() {
         notes.push(
-            "This file predates the port field, so every mark is drawn slate and no sender is attributed: identity is not in the data."
+            "This file has no port field. The sender is unknown."
                 .to_string(),
         );
     }
@@ -1387,6 +1388,7 @@ fn write_policy_card(out: &mut String, input: &Inputs, s: &Series, band: &Band) 
                         ),
                     );
                 }
+                Band::NoLimit => row(out, "spec", "matching policy; no steering torque limit"),
                 Band::NoSpec => row(out, "spec", "not supplied (--spec); limit unknown"),
             }
             out.push_str("</tbody>\n</table>\n");
@@ -1399,13 +1401,21 @@ fn write_decisions_card(out: &mut String, input: &Inputs, s: &Series) {
     out.push_str("<section class=\"card\" aria-labelledby=\"card-ports\">\n");
     out.push_str("<h3 id=\"card-ports\">Decisions by port</h3>\n");
     // Counted from the records, not from the cumulative counters, so each row is
-    // attributable to one sender class. A pre-C7 file has no port, and those
+    // attributable to one sender class. A record may have no port, and those
     // frames go under "unbound" with the row labelled as such rather than being
     // silently credited to a sender.
-    let mut per_port: BTreeMap<u32, [u64; 4]> = BTreeMap::new();
+    // Drops are not policy refusals; the wire verdict is BLOCK for both.
+    let mut per_port: BTreeMap<u32, [u64; 5]> = BTreeMap::new();
+    let mut previous_dropped = 0;
     for r in input.records {
         let port = r.extras.port.unwrap_or(PORT_UNBOUND);
-        let slot = per_port.entry(port).or_insert([0; 4]);
+        let slot = per_port.entry(port).or_insert([0; 5]);
+        let dropped = r.dropped > previous_dropped;
+        previous_dropped = r.dropped;
+        if dropped {
+            slot[4] += 1;
+            continue;
+        }
         match r.verdict {
             0 => slot[0] += 1,
             1 => slot[1] += 1,
@@ -1420,7 +1430,7 @@ fn write_decisions_card(out: &mut String, input: &Inputs, s: &Series) {
     } else {
         out.push_str(
             "<table>\n<thead><tr><th scope=\"col\">port</th><th scope=\"col\">received</th>\
-<th scope=\"col\">passed</th><th scope=\"col\">blocked</th><th scope=\"col\">fault</th>\
+<th scope=\"col\">passed</th><th scope=\"col\">blocked</th><th scope=\"col\">fault</th><th scope=\"col\">drop records</th>\
 </tr></thead>\n<tbody>\n",
         );
         for (port, c) in &per_port {
@@ -1432,12 +1442,8 @@ fn write_decisions_card(out: &mut String, input: &Inputs, s: &Series) {
             };
             let _ = writeln!(
                 out,
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                name,
-                c[0] + c[1] + c[2] + c[3],
-                c[0],
-                c[1],
-                c[2]
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                name, c.iter().sum::<u64>(), c[0], c[1], c[2], c[4]
             );
         }
         out.push_str("</tbody>\n</table>\n");

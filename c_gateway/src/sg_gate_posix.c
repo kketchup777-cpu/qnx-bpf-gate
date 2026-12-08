@@ -5,11 +5,8 @@
  * the host build (macOS arm64 / Linux x86_64/aarch64); on QNX the equivalent
  * duties belong to src/sg_gate_qnx.c (resmgr_attach + io_write + devctl).
  *
- * Everything safety-relevant lives in sg_gate.c. This file only moves bytes:
- * it reads newline-delimited frame JSONL, hands each line to the shared parser
- * from sg_main.c, lets the gate decide, and writes one telemetry line per
- * ingested line. It makes no policy decision of its own, so the behaviour
- * under test on the host is the behaviour that ships on the target.
+ * The host driver reads frame JSONL, counts parse failures as drops, passes
+ * parsed frames to the shared gate, and writes decision telemetry.
  */
 #if !defined(__QNX__)
 
@@ -30,26 +27,14 @@
 #include "sg_gate.h"
 #include "sg_vm.h"
 
-/* Largest public-key file we are willing to read: 64 hex chars + whitespace.
- * Anything bigger is not a key file, and refusing early keeps the read loop a
- * single call with a fixed bound. */
-
-/* Line buffer for the FIFO/file reader. A JSONL frame line is well under 128
- * bytes; 64 KiB means a hostile writer cannot grow our memory, and an overlong
- * line is flushed as one malformed line (counted `dropped`) instead of
- * overrunning. */
+/* Maximum buffered input from a regular file or FIFO. */
 #define SG_FRAME_LINE_MAX 65536u
 
-/* The gate instance is owned by the caller (sg_main.c). This driver never
- * allocates or initialises a gate of its own: policy loading, signer binding
- * and the lives-vs-latched decision stay in the caller's hands. */
+/* sg_posix_bind_gate borrows the caller's gate for sg_posix_run. */
 static sg_gate_t *sg_posix_gate;
 
-/* Exported so the CLI can hand its already-initialised gate to sg_posix_run(),
- * whose frozen prototype in sg_sys.h takes only the runtime config. Declared
- * in sg_main.c with this prototype. */
 /* ------------------------------------------------------------------------- */
-/* C9: the LKG filesystem, which is exactly what the gate core must not do     */
+/* Last-known-good policy storage for the POSIX driver                        */
 /* ------------------------------------------------------------------------- */
 
 #define SG_POSIX_LKG_PATH_MAX 512
@@ -222,12 +207,14 @@ typedef struct sg_posix_sink {
 } sg_posix_sink;
 
 static void sg_posix_emit(sg_posix_sink *sink, const sg_can_frame_t *frame,
-                          const sg_vm_result_t *res)
+                          const sg_vm_result_t *res, int port)
 {
     char line[SG_TELEMETRY_JSON_MAX];
     size_t n;
 
-    n = sg_gate_format_telemetry(sink->gate, frame, res, line, sizeof line);
+    n = port < 0 ? sg_gate_format_telemetry(sink->gate, frame, res, line, sizeof line)
+                 : sg_gate_format_telemetry_sim(sink->gate, frame, res, (uint32_t)port,
+                                                line, sizeof line);
     if (n == 0u) {
         sink->failed = 1; /* a record we cannot render is a bug, not a drop */
         return;
@@ -249,6 +236,7 @@ static int sg_posix_handle_line(sg_posix_sink *sink, const char *line,
 {
     sg_can_frame_t frame;
     sg_vm_result_t res;
+    uint32_t port = SG_INGRESS_UNBOUND;
     size_t end = len;
 
     while (end > 0u && (line[end - 1u] == '\r')) {
@@ -256,28 +244,23 @@ static int sg_posix_handle_line(sg_posix_sink *sink, const char *line,
     }
 
     memset(&frame, 0, sizeof frame);
-    {
-        uint32_t port = SG_INGRESS_UNBOUND;
 
     if (sg_parse_frame_line_port(line, end, &frame, &port) != 0) {
-        /* Malformed input (including a blank line) is accounted as `dropped`
-         * and never evaluated, so it cannot become a PASS. The record still
-         * carries the line so the output stream stays 1:1 with the input. */
+        /* Count parse failures as drops and emit a BLOCK without running the VM. */
         memset(&res, 0, sizeof res);
         res.verdict = SG_VERDICT_BLOCK;
         res.rule = 0u;
         res.insn_used = 0u;
         res.fault_code = SG_VM_FAULT_NONE;
         sink->gate->stats.dropped += 1u;
-        sg_posix_emit(sink, &frame, &res);
+        sg_posix_emit(sink, &frame, &res, -1);
         return 1;
     }
 
     memset(&res, 0, sizeof res);
     sg_gate_eval_from(sink->gate, &frame, port, &res);
-    sg_posix_emit(sink, &frame, &res);
+    sg_posix_emit(sink, &frame, &res, (int)port);
     return 1;
-    }   /* end port scope */
 }
 
 /* Drain every complete line currently in buf[0..used). Leaves a partial tail
@@ -390,8 +373,7 @@ int sg_posix_run(const sg_runtime_t *rt)
             break;
         }
         if (used == SG_FRAME_LINE_MAX) {
-            /* Overlong line: flush what we have as one malformed record and
-             * resynchronise on the next newline. Bounded, never grows. */
+            /* No newline fit in the buffer. Process this chunk before reading more. */
             (void)sg_posix_handle_line(&sink, buf, used);
             consumed += 1u;
             used = 0u;

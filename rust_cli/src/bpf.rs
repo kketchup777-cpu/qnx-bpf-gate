@@ -41,12 +41,12 @@ pub const CAN_ID_SPOOF: u32 = 0x7ff;
 
 pub const ID_CLASS_UNKNOWN: u32 = 0;
 
-/// Helper ids (mirror c_gateway/include/sg_abi.h). SG_HELPER_INGRESS (C7) returns
+/// Helper ids (mirror c_gateway/include/sg_abi.h). SG_HELPER_INGRESS returns
 /// the port the frame arrived on, which the interpreter supplies from the call
 /// site and never from frame bytes.
 pub const HELPER_INGRESS: u32 = 2;
 
-/// Ingress ports (C7). UNBOUND is what a caller without a path reports, so a
+/// Ingress ports. UNBOUND is what a caller without a path reports, so a
 /// policy that requires CHASSIS blocks it rather than treating it as trusted.
 pub const INGRESS_UNBOUND: u32 = 0;
 pub const INGRESS_CHASSIS: u32 = 1;

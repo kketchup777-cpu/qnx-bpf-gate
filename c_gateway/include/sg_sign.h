@@ -121,7 +121,7 @@ int sg_seal_open(const uint8_t *pinned_pub,
                  const uint8_t **out_payload, size_t *out_payload_len,
                  sg_seal_hdr_t *out_hdr /* may be NULL */);
 
-/* Attestation lookup helpers used by the agent/CLI JSON report. */
+/* Printable seal status for diagnostics. */
 const char *sg_seal_status_name(int status);
 
 #ifdef __cplusplus

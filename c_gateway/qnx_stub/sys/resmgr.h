@@ -20,7 +20,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-/* C7: RESMGR_OCB_T points at the library OCB (see neutrino.h) so io_write() can
+/* RESMGR_OCB_T points at the library OCB (see neutrino.h) so io_write() can
  * read ocb->attr to learn which node the write came from. Declare the tag here
  * so the prototypes below do not introduce it at function scope. On the target
  * the real <sys/iofunc.h> provides the full definition. */
@@ -42,15 +42,9 @@ typedef struct _iofunc_attr iofunc_attr_t;
 #define _RESMGR_CONNECT_NFUNCS 8
 #define _RESMGR_IO_NFUNCS 22
 
-/* Returned by iofunc_*_default() when the dcmd/iofunc message is not theirs. */
-
-/* Returned by an io handler that already replied (MsgReply + this return). */
-/* VERIFIED against the real <sys/resmgr.h> at T2. The stub previously defined
- * _RESMGR_NOREPLY as 0 (i.e. "success"), which is why a handler that returned it
- * without replying still looked correct on the host and hung the client on the
- * target. These are the real values: the dispatch layer interprets a negative
- * count as "reply with N iovec parts", and NOREPLY means the handler itself
- * already called MsgReply. */
+/* Reply conventions from <sys/resmgr.h>: NPARTS(n) asks dispatch to reply
+ * with n iovec parts; NOREPLY means the handler takes care of the reply.
+ * DEFAULT lets the library handle an unrecognised request. */
 #define _RESMGR_NOREPLY ((int)(-2147483647 - 1))       /* INT_MIN: no reply   */
 #define _RESMGR_DEFAULT ((int)(-2147483647 - 1 + 1))   /* INT_MIN + 1         */
 #define _RESMGR_NPARTS(_num) (-(_num))
@@ -77,8 +71,8 @@ typedef struct _iofunc_attr iofunc_attr_t;
 /* Message structures (QNX 8.0 <sys/iofunc.h>/<sys/resmgr.h>)                  */
 /* ------------------------------------------------------------------------- */
 
-/* Server-side per-message context. The gate touches rcvid, iov, offset and
- * status only; every access is by field name so the shim layout is harmless. */
+/* Server-side per-message context. The host syntax check uses named members,
+ * not their target offsets. */
 typedef struct _resmgr_context {
     int       rcvid;
     pid_t     info;
@@ -93,11 +87,12 @@ typedef struct _resmgr_context {
 /* The O_* access bits the driver tests. Real <fcntl.h> defines them; these are
  * the same values and are only used by the host shim. */
 #ifndef _IO_FLAG_RD
-#  define _IO_FLAG_RD 0x0001u
+#  define _IO_FLAG_RD 0x0001
 #endif
 #ifndef _IO_FLAG_WR
-#  define _IO_FLAG_WR 0x0002u
+#  define _IO_FLAG_WR 0x0002
 #endif
+#define _IO_FLAG_MASK 0x0007 /* read, write, execute in <sys/iomsg.h> */
 
 typedef union {
     struct _io_open {
@@ -106,11 +101,8 @@ typedef union {
         uint32_t mode;
         uint32_t extralen;
     } i;
-    /* VERIFIED against real <sys/iomsg.h>: io_open_t is a union whose
-     * _io_connect member carries the open request, with `ioflag` holding
-     * _IO_FLAG_* and `mode` holding S_IF*. The stub used to put `mode` in the
-     * `.i` member, so the host build could not see the access flags the target
-     * build can (C11 needs them in io_open). */
+    /* In <sys/iomsg.h>, connect.ioflag holds the _IO_FLAG_* access bits;
+     * connect.mode holds the S_IF* bits. */
     struct _io_connect {
         uint16_t type;
         uint16_t subtype;
@@ -174,7 +166,7 @@ typedef union {
         uint32_t nbytes;
         uint32_t zero;
     } i;
-    /* VERIFIED at T1 against <sys/iomsg.h>: the reply nbytes is _Uint32t. */
+    /* In <sys/iomsg.h> the reply nbytes is _Uint32t. */
     struct _io_devctl_reply {
         uint32_t zero;
         int32_t  ret_val;
@@ -187,16 +179,12 @@ typedef union {
 /* Attach attributes and function tables                                       */
 /* ------------------------------------------------------------------------- */
 
-/* VERIFIED at T1: the real resmgr_attr_t is
- * { flags, nparts_max, msg_max_size, other_func, reserved[4] }.
- * There is no msg_condition member (the driver used one; it did not compile). */
+/* Attach attributes from QNX SDP 8.0 <sys/resmgr.h>. */
 typedef struct _resmgr_attr {
     unsigned flags;
     unsigned nparts_max;
     size_t   msg_max_size;
-    /* VERIFIED at T1: the real member is other_func, called for unhandled I/O
-     * messages. `msg_condition` does not exist -- the driver used it and did
-     * not compile on the real headers. */
+    /* Callback for unhandled I/O messages. */
     int    (*other_func)(resmgr_context_t *, void *msg);
     unsigned reserved[4];
 } resmgr_attr_t;
@@ -214,10 +202,7 @@ typedef union _io_rename_extra {
 
 typedef struct _resmgr_connect_funcs {
     unsigned nfuncs;
-    /* VERIFIED against real <sys/resmgr.h>: the connect `open` slot takes
-     * RESMGR_HANDLE_T (the iofunc_attr_t), NOT the OCB. The stub had OCB here,
-     * which is why the host build disagreed with the target about the handler
-     * signature. */
+    /* The connect `open` slot takes RESMGR_HANDLE_T (the attribute), not an OCB. */
     int (*open)(resmgr_context_t *, io_open_t *, RESMGR_HANDLE_T *, void *);
     int (*unlink)(resmgr_context_t *, io_unlink_t *, RESMGR_HANDLE_T *, void *);
     int (*rename)(resmgr_context_t *, io_rename_t *, RESMGR_HANDLE_T *,

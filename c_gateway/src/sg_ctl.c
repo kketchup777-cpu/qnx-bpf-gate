@@ -2,10 +2,6 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Integration plan C4 (defect D7): before this, nothing on the target could load
- * a policy or read the gate's state over devctl, so the demo could not run on
- * QNX at all.
- *
  * Usage:
  *   sgctl load  FILE.sealed     load a signed policy (devctl POLICY_LOAD)
  *   sgctl info                  show policy identity (devctl POLICY_INFO)
@@ -15,8 +11,7 @@
  *
  * The devctl commands come from c_gateway/include/sg_devctl.h, which is the one
  * place where the direction bits are attached. Using a bare SG_DCMD_* number
- * here would reproduce defect D2 from the client side: the kernel would report
- * DEVDIR_NONE and never copy the policy body across.
+ * here would select DEVDIR_NONE: the kernel would not copy the policy body.
  *
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/devctl.html
  *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/get_device_direction.html

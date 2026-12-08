@@ -134,7 +134,7 @@ pub enum Field {
     Dlc,
     /// `field=flags`.
     Flags,
-    /// `field=ingress` (C7) → helper call, not a context load: the port the frame
+    /// `field=ingress` → helper call, not a context load: the port the frame
     /// arrived on. It is deliberately a distinct variant so the emitter knows to
     /// emit `call SG_HELPER_INGRESS` instead of an LDX, and so a policy author
     /// cannot mistake it for a frame field a sender could influence.
@@ -799,9 +799,8 @@ pub fn compile(spec: &Spec, initial_hash: [u8; 32]) -> ProgramSpec {
             }
             Field::Id => 2,
             Field::Ingress => {
-                // C7: the port is NOT a context field -- a sender could write
-                // any bytes it liked, but it cannot choose the node it opened.
-                // So this is a helper call returning the ingress port in r0.
+                // The port belongs to the receiving node, not the frame.
+                // The ingress helper returns that port in r0.
                 insns.push(Insn::call(bpf::HELPER_INGRESS as i32));
                 0
             }

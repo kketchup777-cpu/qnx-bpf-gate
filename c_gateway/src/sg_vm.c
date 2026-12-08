@@ -739,7 +739,7 @@ int sg_program_load(const uint8_t *blob, size_t len, sg_program_t *out)
 /* Stage 2: static verification                                               */
 /* ------------------------------------------------------------------------- */
 
-/* C8 scratch: 1024 instructions x 4 bytes. Static for allocation-freedom. */
+/* Longest-path scratch: one instruction count per program instruction. */
 static uint32_t maxpath[SG_MAX_PROGRAM_INSNS];
 static uint32_t sg_max_path_cache;
 
@@ -845,8 +845,8 @@ int sg_program_verify(const sg_program_t *prog)
         return SG_VERIFY_ERR_GRANT;
     }
 
-    /* C8 fuel bound. Backward jumps and forward-only call targets are already
-     * rejected above, so the CFG is a DAG and the longest path through it is a
+    /* Fuel bound. All jumps are forward and calls only invoke helpers, so the
+     * CFG is a DAG and the longest path through it is a
      * sound upper bound on how many instructions any execution can run. If that
      * bound exceeds `budget`, the program is refused here instead of faulting
      * later: an admitted program provably cannot exhaust its budget.
@@ -855,7 +855,7 @@ int sg_program_verify(const sg_program_t *prog)
      * index > i, so walking i from count-1 down to 0 finds all successors solved.
      *
      * `maxpath` is static (4 KB) because the verifier must stay allocation-free
-     * (CONTRACTS §11); single-threaded dispatch makes that safe (C2).
+     * (CONTRACTS §11); single-threaded dispatch makes that safe.
      */
     {
         uint32_t i2;
@@ -919,9 +919,7 @@ int sg_program_verify(const sg_program_t *prog)
     return SG_VERIFY_OK;
 }
 
-/* C8: the longest path the last successful verification proved, so the CLI can
- * print "max path N of budget B". Kept out of sg_program_t so the handle stays a
- * pure view over the caller's bytes (CONTRACTS §5). */
+/* Last completed path calculation. A fuel rejection also sets this value. */
 uint32_t sg_program_max_path(const sg_program_t *prog)
 {
     (void)prog;
@@ -932,8 +930,7 @@ uint32_t sg_program_max_path(const sg_program_t *prog)
 /* Stage 3: interpretation                                                    */
 /* ------------------------------------------------------------------------- */
 
-/* C7 keeps one interpreter: the port is a parameter, not a second code path.
- * (The wrapper is appended after the definition, see below.) */
+/* Both bound and unbound frames use this interpreter. */
 int sg_vm_exec_from(const sg_program_t *prog, const sg_can_frame_t *frame,
                     uint32_t ingress, sg_vm_result_t *res)
 {
@@ -1246,12 +1243,9 @@ int sg_vm_exec_from(const sg_program_t *prog, const sg_can_frame_t *frame,
                     reg[0] = sg_helper_id_class(reg[SG_VM_REG_CTX], ctx_addr,
                                                 ctx_bytes);
                 } else if (hid == (uint32_t)SG_HELPER_INGRESS) {
-                    /* C7: the port comes from the call site's dispatch table,
-                     * never from the frame, so identical bytes written to two
-                     * paths are distinguishable and the producer cannot forge
-                     * it. Takes no argument and deliberately does not satisfy
-                     * the grant rule: reading ingress says who sent the frame,
-                     * not that the frame was inspected. */
+                    /* The caller supplies the port independently of frame bytes.
+                     * Like any registered helper, it satisfies the verifier's
+                     * grant check, even though it does not inspect the frame. */
                     reg[0] = (uint64_t)(uint32_t)ingress;
                 } else if (hid == (uint32_t)SG_HELPER_PAYLOAD_U64) {
                     reg[0] = sg_helper_payload_u64(reg[SG_VM_REG_CTX], ctx_bytes,

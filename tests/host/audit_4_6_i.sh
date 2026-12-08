@@ -9,7 +9,16 @@
 # Exempt lines are counted and printed, so nobody can hide a claim behind a marker unnoticed.
 set -eu
 if [ "$#" -eq 0 ]; then
+  # No git metadata (e.g. a source archive) is not a successful empty audit.
+  git rev-parse --is-inside-work-tree >/dev/null || {
+    echo 'audit_4_6_i: pass explicit files when running outside a git checkout' >&2
+    exit 2
+  }
+  set -f
+  IFS='
+'
   set -- $(git ls-files '*.md' '*.txt' '*.json' '*.html' '*.toml' '*.yml' '*.yaml')
+  [ "$#" -gt 0 ] || { echo 'audit_4_6_i: no tracked documents' >&2; exit 2; }
 fi
 perl -e '
   my $units = qr/(?<![%.\w])\d[\d.,]*\s*(?:ns|nsec|us|usec|µs|μs|ms|msec|s|sec|secs|seconds?|hz|khz|mhz|fps)\b/i;

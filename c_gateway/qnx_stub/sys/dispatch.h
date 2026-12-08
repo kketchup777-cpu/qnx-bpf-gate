@@ -11,13 +11,11 @@
  *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/dispatch_handler.html
  *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.getting_started/topic/s1_msg_combining_resmgr_w_pulses.html
  *
- * Integration plan C2: the single-threaded loop is
+ * The single-threaded dispatch loop is
  *     ctp = dispatch_context_alloc(dpp);
  *     for (;;) { ctp = dispatch_block(ctp); dispatch_handler(ctp); }
  * dispatch_block() RETURNS a dispatch_context_t* (it may switch buffers under
  * the resmgr combine code), and dispatch_handler() consumes that same context.
- * The previous code passed a dispatch_t* to dispatch_block() and never called
- * dispatch_handler(); see defect D4.
  */
 #ifndef SG_QNX_STUB_SYS_DISPATCH_H
 #define SG_QNX_STUB_SYS_DISPATCH_H

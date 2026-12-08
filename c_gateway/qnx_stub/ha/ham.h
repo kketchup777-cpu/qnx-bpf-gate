@@ -6,9 +6,7 @@
  * Never included in a QNX build.
  *
  * Every prototype below is transcribed from the QNX SDP 8.0 High Availability
- * Framework Developer's Guide (integration plan C1). The previous version of
- * this stub invented a six-argument ham_attach(), a ham_action() function and
- * HAM_COND_x / HAM_ACTION_x flag constants that do not exist (defect D5).
+ * Framework Developer's Guide.
  *
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.ham/topic/hamapi/ham_attach.html
  *      https://www.qnx.com/developers/docs/8.0/com.qnx.doc.ham/topic/hamapi/ham_condition.html

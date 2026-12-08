@@ -19,12 +19,12 @@ while IFS= read -r line; do
     echo "  [ok] caught: $line"
   fi
 done <<'PLANTED'
-The gate adds 12 µs per frame.
-Median latency was low.
-QNX vs Linux: same test.
-ham restarts the gate within 40 ms.
-The filter ran 3x faster after the change.
-CPU % of procnto stayed flat.
+Synthetic test token: 12 µs.
+Synthetic test token: latency.
+Synthetic comparison token: vs Linux.
+Synthetic unit token: 40 ms.
+Synthetic comparison token: faster.
+Synthetic resource token: CPU %.
 PLANTED
 
 i=0
@@ -39,8 +39,8 @@ while IFS= read -r line; do
 done <<'CLEAN'
 37 of 37 planted faults produced the expected layer.
 printf("%.24s %5s", x);
-cg-actuator runs a 10 ms loop [C]
-Quoted ruling about 40 ms (quoted)
+Synthetic configured value: 10 ms [C]
+Synthetic quoted token: 40 ms (quoted)
 CLEAN
 
 # main's exemption marker, assembled at run time so this file does not contain it literally

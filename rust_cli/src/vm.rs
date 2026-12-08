@@ -144,7 +144,7 @@ pub fn verdict_name(verdict: u32) -> &'static str {
 impl Loaded {
     /// Execute one frame. Deterministic: same (program, frame) → same result.
     ///
-    /// This is the UNBOUND form (C7): ingress is `INGRESS_UNBOUND`, exactly like
+    /// This is the unbound form: ingress is `INGRESS_UNBOUND`, exactly like
     /// C `sg_gate_eval()`. A policy that requires a concrete port therefore
     /// blocks here rather than passing, which keeps host and target agreeing.
     pub fn exec(&self, frame: &CanFrame) -> VmResult {
@@ -405,7 +405,7 @@ fn exec_one(
                             regs[0] = can_id_class(id) as u64;
                         }
                         2 => {
-                            // ingress() (C7): the port the frame arrived on.
+                            // ingress(): the port the frame arrived on.
                             // Takes no argument and cannot be derived from ctx.
                             regs[0] = ingress as u64;
                         }

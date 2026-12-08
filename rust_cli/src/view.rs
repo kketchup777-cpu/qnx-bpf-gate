@@ -11,27 +11,25 @@
 //!  "latched":0,"runs":4,"panics":0}
 //! ```
 //!
-//! No serde here on purpose: the format is 14 fixed keys, so a strict
+//! No serde here on purpose: the format is 16 fixed keys, so a strict
 //! positional parser is smaller than the error path of a general one, and it
 //! rejects anything the gateway could not have written. A line that fails to
 //! parse is counted separately and reported — never silently dropped, and never
 //! counted as `pass`.
 //!
-//! Plan item C7 appends two optional keys after `panics`: `"port"` (an integer:
-//! 1 chassis, 2 infotainment, 0 unbound) and `"data"` (the payload as hex). A
-//! pre-C7 file has neither, so a line with 16 keys and a line with 18 keys must
-//! both parse; anything else after `panics` is still a protocol error.
+//! After `panics`, the gateway may report the ingress `port` (1 chassis,
+//! 2 infotainment, 0 unbound), payload length `len`, and hex payload `data`.
+//! A length alone does not provide bytes for a torque reading.
 
 use crate::report::{counters, Object};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 
-/// The two optional C7 keys, kept out of the fixed 16 so a pre-C7 file parses
-/// unchanged. `Copy` so `Record` stays `Copy`.
+/// Optional ingress and payload, separate from the fixed counters.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Extras {
     /// Ingress port as recorded by the gateway; `None` when the line has no
-    /// `port` key (a pre-C7 file), which is not the same as `Some(0)`.
+    /// `port` key, which is not the same as `Some(0)`.
     pub port: Option<u32>,
     /// Payload bytes, up to the 8-byte CAN payload. Length is `data_len`.
     pub data: [u8; 8],
@@ -46,7 +44,7 @@ impl Extras {
     }
 }
 
-/// The 14 keys of CONTRACTS §6, in their fixed order.
+/// The 16 keys of CONTRACTS §6, in their fixed order.
 pub const KEYS: [&str; 16] = [
     "v",
     "cid",
@@ -85,7 +83,7 @@ pub struct Record {
     pub latched: u64,
     pub runs: u64,
     pub panics: u64,
-    /// Optional C7 fields: ingress port and payload.
+    /// Optional ingress port and payload.
     pub extras: Extras,
 }
 
@@ -94,7 +92,7 @@ impl Record {
     /// This is the value the Torque Envelope Gate plots.
     pub fn value_u16_at_0(&self) -> Option<u32> {
         let p = self.extras.payload();
-        if p.len() >= 2 {
+        if (2..=8).contains(&self.dlc) && p.len() >= 2 {
             Some(u32::from(u16::from_le_bytes([p[0], p[1]])))
         } else {
             None
@@ -153,6 +151,7 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
     let mut count = 0usize;
     let mut extras = Extras::default();
     let mut data_seen = false;
+    let mut len_seen = false;
 
     loop {
         // Key.
@@ -195,13 +194,10 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
             }
             let text = std::str::from_utf8(&bytes[hex_start..i])
                 .map_err(|_| err("data is not UTF-8".to_string()))?;
-            let decoded = crate::hex::decode(text).map_err(|e| err(std::format!("data: {}", e)))?;
-            if decoded.len() > 8 {
-                return Err(err(std::format!(
-                    "data holds {} bytes, the CAN payload is at most 8",
-                    decoded.len()
-                )));
+            if text.len() > extras.data.len() * 2 {
+                return Err(err("data exceeds the 8-byte CAN payload".to_string()));
             }
+            let decoded = crate::hex::decode(text).map_err(|e| err(std::format!("data: {}", e)))?;
             extras.data[..decoded.len()].copy_from_slice(&decoded);
             extras.data_len = decoded.len() as u8;
             data_seen = true;
@@ -240,6 +236,12 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
                         return Err(err("duplicate key \"port\"".to_string()));
                     }
                     extras.port = Some(clamp32(value));
+                }
+                "len" => {
+                    if len_seen || value != values[2] || value > 8 {
+                        return Err(err("duplicate or inconsistent payload length".to_string()));
+                    }
+                    len_seen = true;
                 }
                 "data" => {} // handled above
                 other => {
@@ -291,6 +293,10 @@ pub fn parse_line(line: &str, lineno: usize) -> Result<Record, ParseError> {
             count,
             KEYS.len()
         )));
+    }
+
+    if len_seen && data_seen && u64::from(extras.data_len) != values[2] {
+        return Err(err("payload does not match its recorded length".to_string()));
     }
 
     Ok(Record {
@@ -797,13 +803,15 @@ mod tests {
     }
 
     #[test]
-    fn accepts_the_c7_port_and_data_keys() {
+    fn accepts_optional_ingress_and_payload() {
         let base = &SAMPLE[..SAMPLE.len() - 1];
-        let with_c7 = std::format!(
-            "{},\"port\":2,\"data\":\"d007000000000000\"}}",
-            base
+        let host = std::format!(
+            "{},\"port\":2,\"len\":8,\"data\":\"d007000000000000\"}}", base
         );
-        let r = parse_line(&with_c7, 1).expect("a C7 line parses");
+        let r = parse_line(&host, 1).expect("a host replay record parses");
+        let target = parse_line(&format!("{},\"port\":2,\"len\":8}}", base), 1).unwrap();
+        assert_eq!(target.extras.port, Some(2));
+        assert_eq!(target.value_u16_at_0(), None);
         // The two optional keys carry no order: both spellings parse.
         let swapped = std::format!(
             "{},\"data\":\"d007000000000000\",\"port\":2}}",
@@ -815,8 +823,11 @@ mod tests {
         assert_eq!(r.extras.port, Some(2));
         assert_eq!(r.extras.payload(), &[0xd0, 0x07, 0, 0, 0, 0, 0, 0]);
         assert_eq!(r.value_u16_at_0(), Some(2000));
+        for bad_dlc in [0, 1, 9, 255] {
+            assert_eq!(Record { dlc: bad_dlc, ..r }.value_u16_at_0(), None);
+        }
 
-        // Absent is not the same as zero: a pre-C7 file has no port at all.
+        // Absent is not the same as an explicitly unbound port.
         let old = parse_line(SAMPLE, 1).unwrap();
         assert_eq!(old.extras.port, None);
         assert_eq!(old.extras.data_len, 0);
@@ -829,6 +840,9 @@ mod tests {
         let cases = [
             std::format!("{},\"data\":\"d0070\"}}", base), // odd hex
             std::format!("{},\"data\":\"{}\"}}", base, "00".repeat(9)), // > 8 bytes
+            std::format!("{},\"len\":8,\"len\":8}}", base), // duplicate length
+            std::format!("{},\"len\":9}}", base), // invalid length
+            std::format!("{},\"data\":\"00\",\"len\":8}}", base), // inconsistent
             std::format!("{},\"port\":\"2\"}}", base),     // string port
             std::format!("{},\"port\":2,\"port\":2}}", base), // duplicate
             std::format!("{},\"port\":2,\"later\":1}}", base), // unknown after port
@@ -837,7 +851,7 @@ mod tests {
         for case in cases {
             assert!(
                 parse_line(&case, 1).is_err(),
-                "accepted malformed C7 line {:?}",
+                "accepted malformed telemetry line {:?}",
                 case
             );
         }

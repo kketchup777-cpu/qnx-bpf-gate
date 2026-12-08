@@ -7,15 +7,9 @@
 #
 # Grammar: docs/CONTRACTS.md §8. Limits: c_gateway/include/sg_abi.h.
 #
-# Threat model this policy encodes (docs/ARCHITECTURE.md):
-#   1. Steering torque injection: an infotainment process writes 0x120 with a
-#      torque demand above the road-wheel limit. Blocked by rule 1.
-#   2. Truncated steering frames: a malformed 0x120 with dlc < 8 reaching the
-#      actuator. Blocked by rule 2.
-#   3. Unknown-id spray: any id the zonal gateway has no matrix entry for is
-#      never forwarded to the actuator bus. Blocked by rule 3.
-#   4. Throttle over-request beyond the pedal's mechanical range. Rule 4.
-#   5. Everything else (telemetry, in-range steering/throttle) passes.
+# Rules are evaluated in order. Steering requests must be in range, come
+# from the chassis port and carry eight data bytes. Unknown CAN IDs and
+# out-of-range throttle requests are also blocked; other frames pass.
 
 name steer_guard
 budget 2048
@@ -26,7 +20,7 @@ default pass
 # come from a road wheel.
 rule steer_torque_limit id=0x120 field=u16@0 op=gt value=2000 action=block
 
-# Rule 2 (C7) — SOURCE IDENTITY. A steering command may only come from the
+# Rule 2 — source identity. A steering command may only come from the
 # chassis unit. `field=ingress` is not a frame field: the gateway derives it from
 # the /dev/can-gate/in/<name> node the writer opened, so a compromised
 # infotainment process cannot reach the actuator bus by writing the same bytes it

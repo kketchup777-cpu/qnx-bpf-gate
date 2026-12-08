@@ -23,6 +23,7 @@
 //! frame blocked".
 
 use crate::bpf::{CAN_ID_SPOOF, CAN_ID_STEERING, CAN_ID_TELEMETRY, CAN_ID_THROTTLE};
+use crate::bpf::{INGRESS_CHASSIS, INGRESS_INFOTAINMENT};
 use crate::vm::MAX_DLC;
 use crate::hex;
 
@@ -100,6 +101,8 @@ impl SplitMix64 {
 /// One generated frame line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Frame {
+    /// Synthetic ingress metadata for the host simulator, not CAN frame bytes.
+    pub port: u32,
     pub can_id: u32,
     pub dlc: u8,
     pub flags: u8,
@@ -143,11 +146,12 @@ impl Frame {
     pub fn to_json(&self) -> String {
         let n = (self.dlc as usize).min(MAX_DLC);
         std::format!(
-            "{{\"cid\":{},\"dlc\":{},\"flags\":{},\"seq\":{},\"data\":\"{}\"}}",
+            "{{\"cid\":{},\"dlc\":{},\"flags\":{},\"seq\":{},\"port\":{},\"data\":\"{}\"}}",
             self.can_id,
             self.dlc,
             self.flags,
             self.seq,
+            self.port,
             hex::encode(&self.data[..n])
         )
     }
@@ -189,12 +193,22 @@ impl Generator {
     pub fn next_frame(&mut self) -> Frame {
         let index = self.frame_no;
         self.frame_no += 1;
-        match self.profile {
+        let mut frame = match self.profile {
             Profile::Mix => self.mix(index),
             Profile::Spoof => self.spoof(index),
             Profile::Flood => self.flood(index),
             Profile::Malformed => self.malformed(index),
+        };
+        // Interleave the two simulated writers without changing the seeded
+        // payload stream. In-range steering from infotainment is still refused
+        // by a policy that requires the chassis port.
+        if index % 4 == 0 {
+            frame.port = INGRESS_INFOTAINMENT;
+            if frame.can_id == CAN_ID_STEERING {
+                frame.benign = false;
+            }
         }
+        frame
     }
 
     // -- profiles ----------------------------------------------------------
@@ -251,6 +265,7 @@ impl Generator {
     fn flood(&mut self, index: u64) -> Frame {
         let _ = index;
         let mut frame = Frame {
+            port: INGRESS_CHASSIS,
             can_id: self.flood_id,
             dlc: 8,
             flags: 0,
@@ -314,6 +329,7 @@ impl Generator {
             2 => {
                 // Throttle under the limit: u8@0 <= 200.
                 let mut frame = Frame {
+                    port: INGRESS_CHASSIS,
                     can_id: CAN_ID_THROTTLE,
                     dlc: 8,
                     flags: 0,
@@ -328,6 +344,7 @@ impl Generator {
             _ => {
                 // Telemetry: no rule constrains it in the sample policies.
                 let mut frame = Frame {
+                    port: INGRESS_CHASSIS,
                     can_id: CAN_ID_TELEMETRY,
                     dlc: 8,
                     flags: 0,
@@ -343,6 +360,7 @@ impl Generator {
 
     fn benign_steering(&mut self, index: u64) -> Frame {
         let mut frame = Frame {
+            port: INGRESS_CHASSIS,
             can_id: CAN_ID_STEERING,
             dlc: 8,
             flags: 0,
@@ -463,7 +481,8 @@ mod tests {
             assert!(line.ends_with('}'));
             assert!(!line.contains('\n'));
             // Key order is fixed.
-            let keys = ["cid", "dlc", "flags", "seq", "data"];
+            let keys = ["cid", "dlc", "flags", "seq", "port", "data"];
+            assert!(matches!(frame.port, INGRESS_CHASSIS | INGRESS_INFOTAINMENT));
             let mut at = 0;
             for key in keys {
                 let pos = line[at..]
@@ -587,6 +606,7 @@ mod tests {
         // 0x1FFF_FFFF alone is legal; it is only malformed together with an
         // out-of-range dlc.
         assert!(!Frame {
+            port: INGRESS_CHASSIS,
             can_id: 0x1fff_ffff,
             dlc: 8,
             flags: 0,
@@ -627,6 +647,7 @@ mod tests {
     #[test]
     fn malformed_frame_classification() {
         let ok = Frame {
+            port: INGRESS_CHASSIS,
             can_id: 0x120,
             dlc: 8,
             flags: 0,

@@ -1,223 +1,239 @@
-# Sealed-SDV — zero-trust hot-swappable CAN safety gate for QNX 8.0
+# Sealed-SDV — a hot-swappable CAN safety gate for QNX 8.0
 
 **`qnx-bpf-gate`** · QNX Global Hackathon 2026 · Automotive & Mobility
 
-A `/dev/can-gate` resource manager that decides which CAN frames reach an
-actuator bus by running a **signed eBPF bytecode policy** in a deterministic,
-non-JIT interpreter. New safety rule = new ~1 KB signed blob = one `devctl`
-call. No recompile, no image swap, no restart — and a malformed or unsigned rule
-leaves the gate **closed**, never open.
+An in-range steering command can still be unsafe: did it come from the chassis
+or the infotainment unit? Sealed-SDV takes the sender's ingress from the QNX
+device node, not from a field the sender puts in the frame. A signed eBPF policy
+can therefore pass the chassis frame and block the very same bytes on the
+infotainment path. The prototype records decisions in telemetry; it does not
+drive a physical CAN bus.
 
-```
-  infotainment ──┐                                    ┌──▶ actuator bus
-   (untrusted)   ├── io_write(frames) ──▶ /dev/can-gate ──┤
-  actuator brdg ─┘        (secpol-confined,             └──▶ telemetry (JSONL)
-                           SCHED_FIFO dispatch)
-                                │
-        sealed policy ──devctl──┤  verify signature → framing → static verifier
-        (Ed25519 + SHA-256)     │  → deterministic execution, 4096 insn budget
-                                └─ fail-safe latch on any rejection
+```text
+/dev/can-gate/in/chassis       ─┐
+                               ├─ io_write → policy VM → verdict + JSONL
+/dev/can-gate/in/infotainment  ─┘
+/dev/can-gate/ctl              ── devctl   → verify signature + program, then swap
 ```
 
-**Current status, stated up front:** the gateway runs on real QNX 8.0.
-`can-gate` cross-compiles with the licensed SDP to `aarch64le` and has been
-executed on a QEMU QNX 8.0 target: it attaches all three nodes, takes a signed
-policy over `devctl`, decides frames, latches, restarts from the last known good
-policy, and reports per-frame telemetry. Verified on target:
+**Verified on target, before permission hardening:** the earlier build on an
+open QEMU QNX 8.0 `aarch64le` image attached all three nodes. Identical frame
+bytes passed on chassis (rule 0) and were blocked on infotainment (rule 2). A rejected load kept the verified policy active. After
+a manual process restart, the gate re-verified the last known good policy and
+started latched. A corrupt stored policy left it latched with no valid program.
 
-- identical bytes decide differently by ingress path (chassis PASS / infotainment
-  BLOCK, plus an allow-all control proving the difference is the policy);
-- a rejected policy load leaves the running policy in force;
-- a restart re-verifies the stored policy and comes up latched, and a corrupt one
-  is refused;
-- 232 of 400 generated frames accepted, 56 blocked, identical to the host run.
-
-`secpol/gate.pol` additionally compiles with SDP 8.0's own `secpolcompile`
-(`eval.sh` → `secpol:compiles`). That is a grammar result: whether `procnto`
-*enforces* the policy at run time still needs the policy inside the IFS.
-
-Still pending, and not claimed: an end-to-end `ham` restart driven by `ham`, and
-the `secpol` DENY path. Every published number is a functional pass/fail count of
-our own gateway. See [Evidence of QNX Use](#evidence-of-qnx-use) and
-`docs/COMPLIANCE.md`.
-
----
+**Still pending, and not claimed:** an automatic restart initiated by QNX HAM (T3),
+and a run of the hardened gateway with typed clients under an enforcing policy,
+including cross-port and administrative denials (T4). A manual restart is not a HAM
+test; compiling `secpol/gate.pol` is not an enforcement test.
+See [Evidence of QNX use](#evidence-of-qnx-use).
 
 ## Quick start (macOS or Linux)
 
+From the root of a checkout, paste this block into Bash. It needs a C99 compiler,
+GNU Make (invoked as `make`), `ar`, and Rust/Cargo (Rust 1.70 or newer). No QNX
+licence or global CLI install is needed. The demo builds the tools, runs the
+six C suites and gateway selftest, then signs and runs two policies against one
+synthetic input file. It prints the path to the HTML report; open it in a browser.
+
 ```bash
-git clone https://github.com/kketchup777-cpu/qnx-bpf-gate.git && cd qnx-bpf-gate
-./eval.sh                     # clean build + unit suites + e2e + every sabotage case
+(
+  set -eu
+  umask 077
+  make host selftest rust
+  CLI=./rust_cli/target/release/sealed-gate-cli
+  DEMO=$(mktemp -d build/demo.XXXXXX)
+  "$CLI" keygen --private "$DEMO/dev.priv" --public "$DEMO/dev.pub"
+  "$CLI" attack --out "$DEMO/frames.jsonl" --count 400 --seed 42 --profile mix
+  for policy in steer_guard_v1 steer_guard; do
+    "$CLI" compile --spec "dbc/policies/$policy.spec" --key "$DEMO/dev.priv" \
+      --out "$DEMO/$policy.sealed"
+    ./build/sgate sim --sealed "$DEMO/$policy.sealed" --pub "$DEMO/dev.pub" \
+      --frames "$DEMO/frames.jsonl" --telemetry "$DEMO/$policy.jsonl" --summary
+  done
+  "$CLI" view --telemetry "$DEMO/steer_guard.jsonl" --once
+  "$CLI" view --telemetry "$DEMO/steer_guard.jsonl" \
+    --html "$DEMO/dashboard.html" --spec dbc/policies/steer_guard.spec \
+    --source 'Host simulator · synthetic CAN traffic'
+  printf 'Open %s/%s/dashboard.html\n' "$PWD" "$DEMO"
+)
 ```
 
-Individually:
+**Host rerun, 400 input lines, seed 42, profile `mix`:**
 
-```bash
-make host tests               # C gateway + 5 unit suites
-make rust                     # Rust host CLI (zero external crates)
-./build/sgate selftest
+| Signed spec | Accepted | Blocked | Dropped before policy execution |
+|---|---:|---:|---:|
+| `steer_guard_v1.spec` (values only) | 232 | 56 | 112 |
+| `steer_guard.spec` (also checks ingress) | 213 | 75 | 112 |
 
-# 1. make an authoring key
-sealed-gate-cli keygen --private /tmp/dev.priv --public /tmp/dev.pub
+The `SUMMARY` lines distinguish a malformed line (`dropped`) from a valid frame
+refused by the policy (`blocked`). The additional 19 blocks are steering requests
+that passed the value checks but not the sender check. In the current policy's
+HTML report, 62 steering requests passed and 33 stopped. The host chart uses
+synthetic ports and payloads. On QNX, the resource manager takes the port from
+the opened node; target telemetry records the port and length, not the payload.
 
-# 2. compile a safety policy spec into a signed envelope
-sealed-gate-cli compile --spec dbc/policies/steer_guard.spec \
-    --key /tmp/dev.priv --out /tmp/steer_guard.sealed --asm /tmp/steer_guard.asm
+## What gets checked before a frame passes?
 
-# 3. generate synthetic steering/throttle attack traffic
-sealed-gate-cli attack --out /tmp/frames.jsonl --count 400 --seed 42 --profile mix
-
-# 4. run the real C gateway against it
-./build/sgate sim --sealed /tmp/steer_guard.sealed --pub /tmp/dev.pub \
-    --frames /tmp/frames.jsonl --telemetry /tmp/telemetry.jsonl --summary
-
-# 5. read the report
-sealed-gate-cli view --telemetry /tmp/telemetry.jsonl --once
-```
-
-## The four layers
-
-| Layer | Mechanism | What it refuses |
+| Layer | Mechanism | Example rejection |
 |---|---|---|
-| **0 · provenance** | `SGSEALv1` envelope, Ed25519 (RFC 8032) + SHA-256 | wrong signer, tampered payload, replayed signature, swapped SBOM/DBC/toolchain attestations |
-| **1 · framing** | `SGBF` header + sigblock CRC-32 | bad magic/ABI, bad sizes, bad rule table, non-zero padding, bad CRC, trailing bytes |
-| **2 · verifier** | static proof of termination + memory safety | loops, unknown opcodes, out-of-range registers, bad stack access, store into the immutable frame context, unregistered helpers, policies that never read the frame |
-| **3 · runtime** | deterministic interpreter | budget exhaustion, div-by-zero, out-of-range context read, bad return value → `FAULT` |
+| Provenance | `SGSEALv1` envelope, Ed25519 and SHA-256 | Wrong signer, changed payload or attestation, signature copied from a different policy |
+| Framing | `SGBF` header and CRC-32 | Bad magic, ABI, sizes, padding, CRC or trailing bytes |
+| Static verifier | Instruction, control-flow and memory checks | Loop, write into frame context, unregistered helper, or a path that exceeds the declared budget |
+| Execution | Non-JIT interpreter with an instruction budget | Out-of-range context read, division by zero or invalid verdict |
 
-Each layer has its own status code, and the sabotage suite asserts **which
-layer** rejected each attack. A rejection at the wrong layer counts as a failure:
-a CRC error masking a verifier bug means the verifier is untested.
+The sabotage suite checks *which* layer refused a bad input: a CRC rejection
+would not demonstrate that the verifier caught a loop. Loading verifies before
+swapping. A first boot without a valid policy stays closed; a rejected update
+does not evict the old policy. Signatures authenticate the content, not its age:
+there is no anti-rollback guarantee for an older, correctly signed envelope.
 
-## Why this is a QNX project, not a Linux program that happens to compile
+## Why QNX?
 
-| QNX primitive | Where | What it buys |
-|---|---|---|
-| `resmgr_attach` / `io_write` / `devctl` | `c_gateway/src/sg_gate_qnx.c` | one auditable entry point; no shared-memory backdoor |
-| `SCHED_FIFO` prio 63 dispatch thread | same | a flooding client cannot starve the decision loop |
-| `secpol` types, `allow_attach`, custom class `can_gate` | `secpol/gate.pol` | only a process the policy names may attach the gate's paths, and the untrusted client type holds `send` and nothing else — no `observe`, no `load`, no `latch`, no `clear` [C11, T4] |
-| `ham` | same | a killed gateway restarts **and comes up latched**, not fail-open |
-| Message passing (`io_write` reply, `devctl`) | same | host UI needs no shared memory |
-| Microkernel isolation | whole design | safety logic is OS-free (`sg_gate.c` has zero OS includes), so the same code is tested on the host |
-
-The security property is the composition: an attacker who owns the infotainment
-process still cannot reach the bus directly, cannot exceed the instruction
-budget, and cannot load an unsigned policy.
+| QNX primitive | Role in the gate |
+|---|---|
+| Resource manager (`resmgr_attach`, `io_write`, `devctl`) | Two ingress nodes bind identity; a separate control node accepts policy and latch commands. |
+| `SCHED_FIFO` | The gateway configures its single dispatch thread at priority 63. Policy swaps and frame decisions use that thread. |
+| `secpol` and custom class `can_gate` | The policy grants `send_chassis` to the chassis type and `send_infotainment` to the infotainment type. Only the admin type gets `observe`, `load`, `latch`, `clear`. Enforcing-image tests remain pending. |
+| High Availability Manager (HAM) | `sg-ham-arm` requests supervision from outside the gateway. Manual restart recovery is demonstrated; a HAM-driven restart is not. |
+| Message passing | A writer submits frames without sharing gateway memory; a controller uses `devctl` to read counters or update policy. |
 
 ## Repository map
 
+```text
+c_gateway/include/      ABI shared with the Rust tool
+c_gateway/src/          signature, verifier, VM, state machine, QNX and host drivers
+c_gateway/tests/        six C suites: crypto, VM, gate, frames, conformance, send parity
+c_gateway/qnx_stub/     host-only syntax shims; not linked on the target
+rust_cli/               sealed-gate-cli: keys, compiler, SBOM, generator, text/HTML viewer
+dbc/                    synthetic DBC and three policy specs (see below)
+secpol/                 security policy and enforcing-image setup
+docs/                   architecture, contracts, compliance, AI disclosure, demo and codelab
+codelab/                codelab sources and host self-test
+SUBMISSION.md           submission details and excerpts from target runs
+eval.sh                 verification entry point
+sabotage.py             layer-specific fault injection
+verify_claims.py        licence wording and metric provenance checks
+tests/host/             host checks including policy grammar and permission names
+qnx_build.sh            licensed SDP 8.0 cross-build
 ```
-c_gateway/include/      frozen ABI + contracts shared with the Rust tool
-c_gateway/src/          the gateway: crypto, VM, state machine, QNX + POSIX drivers
-c_gateway/tests/        C unit + conformance suites
-c_gateway/qnx_stub/     host-only syntax shims (never used in a QNX build)
-rust_cli/               sealed-gate-cli — keys, spec compiler, SBOM, attacks, view, --html
-dbc/                    synthetic DBC + two reference policy specs
-secpol/                 QNX security policy + install instructions
-docs/                   ARCHITECTURE, CONTRACTS, COMPLIANCE, AI_DISCLOSURE, CODELAB, DEMO
-codelab/                sources the codelab is rendered from + its host self-test
-SUBMISSION.md           Devpost form answers
-eval.sh                 the frozen verification gate
-sabotage.py             adversarial fault-injection cases (every layer)
-verify_claims.py        §4.6(i) language + metric-provenance gate
-tests/host/             host-only text checks: §4.6(i) audit, secpol class lint
-qnx_build.sh            SDP 8.0 cross-build (skips cleanly without Docker)
-```
+
+In `dbc/policies/`, `steer_guard_v1.spec` checks frame values without testing
+the sender. `steer_guard.spec` also requires steering to come from chassis.
+`actuator_lockdown.spec` blocks by default and allows only telemetry.
 
 ## Verification
 
 ```bash
-./eval.sh            # everything; exits 0 only when every check passes
-./eval.sh --quick    # skip the 5000-frame flood and million-byte hashes
-python3 sabotage.py --list               # every case and its layer
-python3 sabotage.py --only verifier      # one layer
-python3 verify_claims.py --repo .        # compliance + provenance gate
+./eval.sh                         # clean rebuild, suites, end-to-end checks and fault injection
+./eval.sh --quick                 # shorter sabotage run
+python3 sabotage.py --list        # cases and expected rejection layers
+python3 verify_claims.py --repo . # compliance and provenance checks
 ```
 
-`eval.sh` covers: clean rebuild with `-Werror`, zero-warning assertion, QNX
-source syntax check, OS-freedom of the core, five C unit suites, gateway
-selftest, Rust build/selftest/cargo-test, and the end-to-end path (spec → sealed
-policy → C gateway → telemetry → report) including a byte-identical
-determinism re-run and a hot-swap behaviour-change check.
+The full host verification also needs Python 3 and Git. `eval.sh` prints PASS,
+FAIL and SKIP separately: a missing licensed SDP skips the cross-build and
+`secpolcompile` checks. The codelab needs network access on its first run to
+fetch pinned uBPF sources and, on Linux, the OpenSSL development headers and
+library (`libssl-dev` on Debian/Ubuntu). The codelab builds a separate teaching
+gateway, not the `sgctl`/`sgsend` service described here. Host checks include a
+byte-for-byte determinism rerun, an allow-all control for the two-port test, and
+rendering telemetry as self-contained HTML. Running them does not boot QNX.
 
-## Evidence of QNX Use
+## Evidence of QNX use
 
-Every claim below names the file, function and command that substantiates it,
-and its actual verification status.
+The **QNX target** rows record the earlier build on an open image. They are not
+runs of the current hardened binary. The **host** rows can be rerun without
+serving any requests on QNX.
 
-| Claim | File / function | Status |
+| Evidence | Where to look | What was observed |
 |---|---|---|
-| QNX resource manager: three nodes at `/dev/can-gate{,/in/chassis,/in/infotainment}` | `c_gateway/src/sg_gate_qnx.c` · `sg_qnx_run`, `resmgr_attach` | **verified on target** (QEMU QNX 8.0 aarch64le) |
-| CAN frame ingestion via `io_write` | same · `sg_qnx_io_write` | **verified on target** |
-| Hot-swap policy load via `devctl` | same · `sg_qnx_io_devctl`, `SG_DCMD_CANGATE_POLICY_LOAD` | **verified on target** |
-| Single-threaded `SCHED_FIFO` dispatch at priority 63 | same · `SchedSet`, `dispatch_block`/`dispatch_handler` | **verified on target** |
-| Sender identity from the path, not the bytes | same · `sg_qnx_ocb_ingress`; `field=ingress` | **verified on target**: identical bytes PASS rule 0 from chassis, BLOCK rule 2 from infotainment |
-| Verify-then-swap: a rejected load keeps the running policy | `sg_gate_load_policy` (C6) | **verified on target**: rejected load, generation unchanged, traffic still decided by the old policy |
-| Fuel bound proven, not faulted on | `sg_program_verify` (C8) | **verified on host + target** (unit + sabotage pair; `maxpath` in telemetry) |
-| Restart re-verifies the last known good policy and comes up latched | `sg_gate_boot_from_lkg` (C9) | **verified on target**: `panic_reason=7`, epoch 1→2, CLEAR resumes; corrupt LKG refused |
-| Out-of-process `ham` restart arming | `c_gateway/src/sg_ham_arm.c` | **cross-compiled for QNX 8.0 and host-tested** (end-to-end `ham` restart on target is T4) |
-| `secpol` five-permission class enforced | `sg_gate_qnx.c` `SG_PERM_*` + `secpol/gate.pol` | **binding verified on target**; class names compared against the driver by eval; DENY path needs the policy in the IFS (T4) |
-| `secpol` grammar | `secpol/gate.pol` | **verified on host**: SDP 8.0 `secpolcompile` accepts it, and rejects the previous invented grammar (`eval.sh` → `secpol:compiles`, `tests/host/secpol_compile.sh`) |
-| Torque Envelope Gate dashboard (one self-contained HTML file) | `rust_cli/src/html.rs` · `view --html` | **verified on host** (golden structure test + §4.6(i) audit over the generated page) |
-| eBPF interpreter, verifier, loader | `c_gateway/src/sg_vm.c` | **verified on host** (unit + sabotage suites) |
-| Ed25519 / SHA-256 policy provenance | `c_gateway/src/sg_ed25519.c`, `sg_sign.c` | **verified on host** (RFC 8032 + FIPS vectors) |
-| Fail-safe latch, counter integrity | `c_gateway/src/sg_gate.c` | **verified on host** (sabotage gate cases) |
+| QNX target: attach, load and evaluate | `c_gateway/src/sg_gate_qnx.c` (`sg_qnx_run`, `sg_qnx_io_devctl`, `sg_qnx_io_write`); `sgctl info` / `stats` | `/dev/can-gate/ctl`, `/dev/can-gate/in/chassis`, `/dev/can-gate/in/infotainment`; signed policy activated without a restart. |
+| QNX target: two ingress paths | `sgsend` and telemetry; ingress is derived from the node attribute (`sg_qnx_ingress` in the current driver) | Same `cid=288` and bytes: `port=1 verdict=0 rule=0`, `port=2 verdict=1 rule=2`. This tests the policy after a node is opened, not who may open it. |
+| QNX target: four-rule `steer_guard_v1.spec` | `sgctl stats` | The recorded run reported `accepted=232 blocked=56 dropped=0`. `sgsend` sends only parseable frames; its skipped input lines are not drops at the target gate. |
+| QNX target: hot-load failure | `sg_gate_load_policy`; `sgctl info` | Rejected load, generation unchanged, previous policy still deciding frames. |
+| QNX target: manual restart | `sg_gate_boot_from_lkg`; `sgctl info` and `clear` | Valid stored policy re-verified, latched for restart; clear resumed operation. Corrupt store: no valid policy. |
+| Host: safety core and instruction budget | `make selftest`, `./eval.sh`, `sabotage.py` | Cryptographic vectors, verifier rejection, counter conservation and fail-safe behavior. `sgate sim --summary` reports `maxpath` and `budget`. |
+| Licensed host tools: permission binding and HAM helper | `tests/host/lint_secpol_class.sh`, `tests/host/secpol_compile.sh`, `./qnx_build.sh` | Permission names match the driver; the real SDP compiler accepts the policy; the tools cross-build. These checks do not exercise a secure IFS or a HAM restart. |
 
-The raw target logs are kept out of git, together with everything else that
-came from the target run: the SDP image, the generated IFS, the cross-built
-binaries and the SSH key (`.gitignore` covers all of them), because the IFS and
-binaries contain licensed QNX material. Anyone with a QNX SDP 8.0 licence can
-produce the same logs with `./qnx_build.sh` and a QEMU QNX 8.0 `aarch64le`
-image, following the steps below. `SUBMISSION.md` and `docs/DEMO.md` quote the
-relevant gateway lines from those logs verbatim.
+[Submission details](SUBMISSION.md) quote the target output. The licensed image
+and binaries, raw target logs and SSH keys are not distributed.
 
-Reproduce the target run:
+### Run the two-port check on a provisioned QNX target
+
+This is a **test procedure for the hardened build**, not a recorded result.
+Prerequisites:
+
+- A licensed SDP 8.0 Docker image (`qcc`, `mkqnximage`, security policy support).
+  Below, `qnx-sdp:8.0` contains `/opt/qnx800/qnxsdp-env.sh`; Apple Silicon needs
+  linux/amd64 emulation. Continue only after `qnx_build.sh` reports `BUILD OK`.
+  `SKIPPED:` means nothing was built.
+- A fresh QEMU `aarch64le` guest booted with a reviewed **system-wide** secure
+  policy incorporating `secpol/gate.pol`, **not** the standalone fragment or a
+  stock open IFS. The gate fails closed if it cannot open the installed policy
+  or its process type is not `sg_gate_t`. The image must support the six
+  permissions, device attachments, and `on -T` launches for all four roles.
+  See the [secure-image workflow](secpol/README.md). The sample also assumes
+  the launcher and types have the necessary filesystem access to `/tmp/gate`.
+- An SSH login authorized for those typed launches. The commands assume sshd
+  is forwarded to `127.0.0.1:2222`, `root` is the configured launcher, and
+  `GUEST_KEY` names the host-side private SSH key whose public key was installed
+  in the image. Verify the SSH host key before transfer. Install GNU `timeout`
+  (`gtimeout` with Homebrew coreutils) to bound a session waiting for an IPC reply.
+
+From the repo root, in **one host Bash session**, prepare the policy and a single
+in-range frame. The SSH identity is separate from the policy authoring key;
+the private policy key stays on the host.
 
 ```bash
-# 0. prerequisites (see secpol/README.md §1 for the learning-then-secure workflow)
-#    - Docker Desktop running with linux/amd64 emulation
-#    - docker login gitlab.com   (the SDP image is credentialed; anonymous pull = 403)
-#    - QNX SDP 8.0 in the container, so /opt/qnx800/qnxsdp-env.sh exists
-#      (manual + licensed; never faked — the build SKIPs cleanly without it)
-
-# 1. cross-compile
-./qnx_build.sh                          # BUILD OK: staging/bin/can-gate (aarch64le, QNX 8.0)
-
-# 2. build and boot a QEMU aarch64le image, then copy the binaries in
-mkqnximage --type=qemu --arch=aarch64le --hostname=default --ssh-ident=<key>
-qemu-system-aarch64 -machine virt,gic-version=2 -cpu cortex-a57 -smp 2 -m 1024M \
-    -kernel output/ifs.bin -display none -serial file:/tmp/qnx-serial.log \
-    -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
-    -device virtio-net-device,netdev=net0
-
-# 3. functional check on the target (all SSH commands host-timeout wrapped:
-#    a REPLY-blocked client cannot be killed until the server replies)
-sgctl load /tmp/gate/steer_guard.sealed    # LOADED, generation=1
-sgctl clear                                # CLEARED
-sgsend chassis      /tmp/gate/identical.jsonl   # -> telemetry port=1 verdict=0 rule=0
-sgsend infotainment /tmp/gate/identical.jsonl   # -> telemetry port=2 verdict=1 rule=2
-sgctl stats                                # accepted=1 blocked=1
+make host rust
+SDP_IMAGE=qnx-sdp SDP_TAG=8.0 ./qnx_build.sh
+WORK=$(mktemp -d "$PWD/build/guest.XXXXXX")
+CLI=./rust_cli/target/release/sealed-gate-cli
+(umask 077; "$CLI" keygen --private "$WORK/dev.priv" --public "$WORK/dev.pub")
+"$CLI" compile --spec dbc/policies/steer_guard.spec --key "$WORK/dev.priv" \
+  --out "$WORK/steer_guard.sealed"
+printf '%s\n' '{"cid":288,"dlc":8,"flags":0,"seq":1,"data":"1000060000000000"}' \
+  > "$WORK/identical.jsonl"
 ```
 
-## Compliance
+Transfer the three binaries and inputs, start the typed gate, then submit the
+same bytes on both ingress paths. No `port` field is provided by either client.
 
-QNX Everywhere licence §4.6(i) forbids publishing performance or functional
-evaluations of QNX-provided software. Every number this project publishes is a
-functional count of **our own gateway and our own test suite** — frames blocked,
-attack cases caught, unit checks passed. There are no OS-vs-OS comparisons, no
-kernel latency figures, and no boot-time numbers. <!-- (quoted) names the excluded quantities -->
-`verify_claims.py` enforces
-this mechanically and fails `eval.sh` if such language appears.
-Details: `docs/COMPLIANCE.md`.
+```bash
+(
+  set -eu
+  TIMEOUT=$(command -v timeout || command -v gtimeout)
+  GUEST=root@127.0.0.1
+  OPTS=(-i "${GUEST_KEY:?set GUEST_KEY to the authorized SSH key path}" -o IdentitiesOnly=yes)
+  "$TIMEOUT" 60 ssh -p 2222 "${OPTS[@]}" "$GUEST" 'mkdir -p /tmp/gate'
+  "$TIMEOUT" 60 scp -P 2222 "${OPTS[@]}" staging/bin/{can-gate,sgctl,sgsend} \
+    "$WORK/dev.pub" "$WORK/steer_guard.sealed" "$WORK/identical.jsonl" "$GUEST:/tmp/gate/"
+  "$TIMEOUT" 60 ssh -p 2222 "${OPTS[@]}" "$GUEST" 'set -e
+    cd /tmp/gate
+    on -T sg_gate_t /tmp/gate/can-gate -k /tmp/gate/dev.pub -l /tmp/gate/telemetry.jsonl </dev/null >gate.log 2>&1 &
+    pid=$!
+    until test -e /dev/can-gate/in/infotainment; do kill -0 "$pid"; sleep 1; done
+    on -T sg_admin_t /tmp/gate/sgctl load /tmp/gate/steer_guard.sealed
+    on -T sg_admin_t /tmp/gate/sgctl clear
+    on -T sg_chassis_t /tmp/gate/sgsend chassis /tmp/gate/identical.jsonl
+    on -T sg_infotain_t /tmp/gate/sgsend infotainment /tmp/gate/identical.jsonl
+    on -T sg_admin_t /tmp/gate/sgctl stats
+    tail -n 2 /tmp/gate/telemetry.jsonl'
+)
+```
 
-AI assistance is disclosed in `docs/AI_DISCLOSURE.md`.
+For a fresh gate, the expected result is one accepted and one blocked frame.
+That positive-path check alone would not prove isolation: the enforcing image
+must also refuse a chassis-node open and a policy load by `sg_infotain_t`.
+These are acceptance criteria, not results from the earlier open image.
 
-## Deliberately not built
+## Compliance and scope
 
-No JIT (interpreter only, so no `PROT_EXEC` memory in a safety process). No real
-CAN transceiver driver, no CAN FD, no AUTOSAR/SOME-IP, no multi-policy
-arbitration. Scope stated so it can be judged honestly.
+QNX Everywhere licence §4.6(i) forbids publishing evaluations of QNX-provided
+software. All decision counts here describe our gateway; none evaluates the OS.
+See [COMPLIANCE.md](docs/COMPLIANCE.md) and [AI disclosure](docs/AI_DISCLOSURE.md).
 
-## Licence
-
-Apache-2.0. eBPF ABI compatible with `iovisor/ubpf` (Apache-2.0); no uBPF source
-is vendored — the interpreter, verifier and encoder are ours.
+No JIT, real CAN transceiver driver, CAN FD, AUTOSAR/SOME-IP or multi-policy
+arbitration. Apache-2.0; the interpreter, verifier and encoder are ours. No
+uBPF source is vendored.

@@ -15,7 +15,7 @@
 //!                         [--profile mix|spoof|flood|malformed]
 //! sealed-gate-cli view    --telemetry <jsonl> [--once] [--json <out.json>]
 //!                         [--html <out.html> [--spec <s>] [--refresh-s <n>]
-//!                          [--evidence <text>]]
+//!                          [--evidence <text>] [--source <label>]]
 //! sealed-gate-cli selftest
 //! ```
 //!
@@ -65,7 +65,7 @@ pub enum Command {
         telemetry: PathBuf,
         once: bool,
         json: Option<PathBuf>,
-        /// `--html OUT`: also write the self-contained dashboard (C10).
+        /// `--html OUT`: also write the self-contained dashboard.
         html: Option<PathBuf>,
         /// `--spec`: the policy source the limit band comes from.
         spec: Option<PathBuf>,
@@ -73,6 +73,8 @@ pub enum Command {
         refresh_s: Option<u32>,
         /// `--evidence "TEXT"`: the suite result line for the evidence card.
         evidence: Option<String>,
+        /// Operator-supplied provenance for the HTML header.
+        source: Option<String>,
     },
     Selftest,
 }
@@ -92,7 +94,7 @@ Usage:
                           [--profile mix|spoof|flood|malformed]
   sealed-gate-cli view    --telemetry <jsonl> [--once] [--json <out.json>]
                           [--html <out.html> [--spec <s>] [--refresh-s <n>]
-                           [--evidence <text>]]
+                           [--evidence <text>] [--source <label>]]
   sealed-gate-cli selftest
 
 Exit codes:
@@ -173,7 +175,7 @@ impl Args {
 }
 
 /// Options that always take a value.
-const VALUED_OPTIONS: [&str; 20] = [
+const VALUED_OPTIONS: [&str; 21] = [
     "--private",
     "--public",
     "--out",
@@ -194,6 +196,7 @@ const VALUED_OPTIONS: [&str; 20] = [
     "--html",
     "--refresh-s",
     "--evidence",
+    "--source",
 ];
 
 /// Parse argv (without the program name).
@@ -342,6 +345,7 @@ pub fn parse(argv: &[String]) -> crate::CliResult<Command> {
                     "--spec",
                     "--refresh-s",
                     "--evidence",
+                    "--source",
                 ],
                 &["--once"],
             )?;
@@ -355,11 +359,17 @@ pub fn parse(argv: &[String]) -> crate::CliResult<Command> {
                         })?,
                 ),
             };
+            let source = args.take("--source");
+            let html = args.take("--html").map(PathBuf::from);
+            if source.is_some() && html.is_none() {
+                return Err(crate::CliError::usage("--source requires --html"));
+            }
             Ok(Command::View {
                 telemetry: PathBuf::from(args.required("--telemetry")?),
                 once: args.has("--once"),
                 json: args.take("--json").map(PathBuf::from),
-                html: args.take("--html").map(PathBuf::from),
+                html,
+                source,
                 spec: args.take("--spec").map(PathBuf::from),
                 refresh_s,
                 evidence: args.take("--evidence"),
@@ -450,6 +460,7 @@ pub fn run(command: Command, out: &mut dyn Write) -> crate::CliResult<()> {
             spec,
             refresh_s,
             evidence,
+            source,
         } => cmd_view(
             &telemetry,
             once,
@@ -458,6 +469,7 @@ pub fn run(command: Command, out: &mut dyn Write) -> crate::CliResult<()> {
             spec.as_deref(),
             refresh_s,
             evidence.as_deref(),
+            source.as_deref(),
             out,
         ),
         Command::Selftest => crate::selftest::run(out),
@@ -811,6 +823,7 @@ fn cmd_view(
     spec_path: Option<&Path>,
     refresh_s: Option<u32>,
     evidence: Option<&str>,
+    source: Option<&str>,
     out: &mut dyn Write,
 ) -> crate::CliResult<()> {
     // The HTML dashboard is a whole-file render, so it always reads the file
@@ -839,7 +852,14 @@ fn cmd_view(
             spec: link.as_ref(),
             spec_name: spec_path.map(file_label),
             refresh: refresh_s,
-            target: None,
+            target: source.or_else(|| {
+                // Only identify the repository's own fixture, not an arbitrary
+                // file whose name happens to be golden-telemetry.jsonl.
+                let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../fixtures/dashboard/golden-telemetry.jsonl");
+                (telemetry.canonicalize().ok()? == fixture.canonicalize().ok()?)
+                    .then_some("synthetic dashboard fixture")
+            }),
         };
         let page = html::render(&inputs);
         html::write(path, &page)?;
@@ -961,8 +981,14 @@ mod tests {
                 spec: None,
                 refresh_s: None,
                 evidence: None,
+                source: None,
             }
         );
+        assert!(matches!(
+            parse(&argv(&["view", "--telemetry", "t", "--html", "index.html", "--source", "host replay"])),
+            Ok(Command::View { source: Some(label), .. }) if label == "host replay"
+        ));
+        assert!(parse(&argv(&["view", "--telemetry", "t", "--source", "host replay"])).is_err());
         assert_eq!(parse(&argv(&["selftest"])).unwrap(), Command::Selftest);
     }
 

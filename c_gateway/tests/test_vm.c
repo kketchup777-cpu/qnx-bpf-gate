@@ -522,7 +522,7 @@ static void test_verify_canonical(void)
     CHECK_EQ_INT(sg_program_verify(&prog), SG_VERIFY_OK);
 }
 
-/* C8: the verifier proves the longest path fits the budget, so an admitted
+/* The verifier proves the longest path fits the budget, so an admitted
  * program cannot exhaust it at run time. Both sides are tested: a chain that is
  * genuinely too long is refused with its own reason, and the reported max path
  * is the real bound rather than an approximation. */
@@ -658,8 +658,7 @@ static void test_verify_rejections(void)
     ins[1] = EXIT_I();
     expect_verify(ins, 2u, 0u, SG_VERIFY_ERR_STACK, "unaligned DW stack access");
 
-    /* CALL to an unregistered helper id. 3 is above the highest registered
-     * helper now that 2 is SG_HELPER_INGRESS (C7). */
+    /* CALL to an unregistered helper id. Registered ids are 0 through 2. */
     ins[0] = CALL_I(3);
     ins[1] = EXIT_I();
     expect_verify(ins, 2u, 0u, SG_VERIFY_ERR_HELPER, "CALL imm=3");
@@ -1121,7 +1120,7 @@ static void test_names_and_abi(void)
     CHECK_EQ_INT(SG_MAX_INSN_PER_INVOCATION, 4096u);
     CHECK_EQ_INT(SG_MAX_PROGRAM_INSNS, 1024u);
     CHECK_EQ_INT(SG_MAX_RULES, 32u);
-    CHECK_EQ_INT(SG_HELPER_COUNT, 3u);   /* + SG_HELPER_INGRESS (C7) */
+    CHECK_EQ_INT(SG_HELPER_COUNT, 3u);
     CHECK_EQ_INT(SG_SIGBLOCK_BYTES, 46u);
 
     for (i = SG_LOAD_OK; i <= SG_LOAD_ERR_TRAILER; i++) {

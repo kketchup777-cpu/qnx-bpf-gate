@@ -1,8 +1,8 @@
-//! Golden structure test for `view --html` (plan item C10).
+//! Golden structure test for `view --html`.
 //!
 //! SPDX-License-Identifier: Apache-2.0
 //!
-//! `INTEGRATION_PLAN.md` §3 C10 asks for three assertions "on a fixed telemetry
+//! The design asks for three assertions "on a fixed telemetry
 //! file":
 //!
 //! 1. the number of commit seams equals the number of `gen` changes;
@@ -205,7 +205,7 @@ fn the_fixture_contains_a_seam_and_both_kinds_of_block() {
 }
 
 // ---------------------------------------------------------------------------
-// The three assertions C10 names
+// Chart structure and counters
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -452,9 +452,9 @@ fn an_empty_file_still_renders_a_usable_page() {
 }
 
 #[test]
-fn a_pre_c7_file_says_there_is_no_port_data() {
+fn unattributed_records_do_not_identify_a_sender_or_source_os() {
     let Some(f) = fixture() else { return };
-    // Rewrite the fixture's lines without `port`/`data`: the pre-C7 shape.
+    // Strip the optional fields.
     let stripped: Vec<view::Record> = f
         .records
         .iter()
@@ -477,11 +477,11 @@ fn a_pre_c7_file_says_there_is_no_port_data() {
     };
     let page = html::render(&inputs);
     assert!(
-        page.contains("predates the port field"),
+        page.contains("no port field in telemetry") && page.contains("source not specified"),
         "a file without ports must say the sender is unknown"
     );
     assert!(
-        page.contains("no data field"),
+        page.contains("torque is unknown"),
         "and that values are unknown"
     );
     // No limit band can be drawn without a matching spec.

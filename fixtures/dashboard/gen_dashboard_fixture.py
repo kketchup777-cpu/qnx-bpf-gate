@@ -3,46 +3,23 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# Plan item C10 needs a telemetry file whose structure is fixed, so the golden
-# test in rust_cli/tests/dashboard_html.rs can assert exact counts without
-# depending on the attack generator, the C gateway or a QNX target:
-#
-#   * COMMIT SEAMS   == gen changes                     (2 here: gen 1 -> 2 -> 3)
-#   * DROP MARKS     == increases of the dropped counter (2 here, 1 + 2 frames)
-#   * RAIL STOPS     == BLOCKed 0x120 lines              (5 here)
-#   * axis           == "frames (sequence)"
+# rust_cli/tests/dashboard_html.rs renders these synthetic records without a
+# running gateway. The fixture has two generation changes, two drop events
+# (three dropped frames in total), and nine evaluated steering refusals.
 #
 # The file is generated, not hand-edited, so it can be regenerated after a
 # format change instead of being patched until the test passes:
 #
 #   python3 fixtures/dashboard/gen_dashboard_fixture.py
 #
-# SHAPE. Every line is a CONTRACTS §6 record (16 fixed keys) plus the two C7
-# keys, `port` and `data`, in that order. Counters (`accepted`, `blocked`,
+# Every line is a CONTRACTS §6 record (16 fixed keys) followed by `port` and
+# `data`, in that order. Counters (`accepted`, `blocked`,
 # `dropped`, ...) are CUMULATIVE, as the gateway writes them, because the
 # dashboard draws a drop at the line where the counter went up.
 #
-# THE STORY THE PICTURE TELLS, which is also the demo's story:
-#
-#   lines  1.. 9   gen 1: chassis sends steering from the road wheel. Inside the
-#                        envelope, so each one reaches the delivered lane.
-#   line  10       an infotainment frame on 0x120 whose bytes are well formed and
-#                        inside the envelope. Under gen 1 there is no ingress
-#                        rule, so it is *passed*: the spoof gets through. This is
-#                        the frame the operator reacts to.
-#   line  11..13   more chassis traffic, still gen 1.
-#   line  14       a malformed frame: dropped, never evaluated (drop #1).
-#   line  15..17   gen 1 continues.
-#   line  18       POLICY CHANGE -> gen 2, new policy hash. This is seam #1.
-#   line  19..22   gen 2: chassis still passes; the infotainment frame on 0x120
-#                        now stops on the rail (rule 4, the ingress rule); one
-#                        request is over the torque limit and stops too (rule 1).
-#   line  23       two malformed frames: drop #2 (two frames, so the counter goes
-#                        up by two and the page must say two).
-#   line  24..26   gen 2 continues: chassis passes, another spoof is stopped.
-#   line  27       POLICY CHANGE -> gen 3, the lockdown policy. Seam #2.
-#   line  28..32   gen 3 blocks everything: every line is a block, no delivered
-#                        marks after the seam, which is the fail-safe posture.
+# Generation 1 shows steering traffic accepted from either port. Generation 2
+# refuses infotainment steering and over-limit torque. Generation 3 blocks
+# every frame. These are constructed verdicts, not output from running a spec.
 #
 # The `data` payloads put the u16 torque value in the first two bytes, little
 # endian, because that is the field the limit rule reads (`field=u16@0`).
@@ -56,7 +33,7 @@ import sys
 # stand-ins for later generations (the dashboard only ever compares *equality*
 # against the spec hash, so a fixture value is honest as long as the test says
 # which generation it stands for).
-POLICY_GEN1 = 0x9FEAB53C  # steer_guard.spec after C7 added steer_from_chassis
+POLICY_GEN1 = 0x9FEAB53C  # steer_guard.spec, including steer_from_chassis
 POLICY_GEN2 = 0x8BE4D017
 POLICY_GEN3 = 0x51CC0A44
 

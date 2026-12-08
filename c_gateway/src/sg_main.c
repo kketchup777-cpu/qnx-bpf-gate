@@ -49,7 +49,7 @@ void sg_posix_lkg_io(sg_lkg_io_t *io, const char *lkg_path);
  * documentation prototype here rather than a header edit (sg_sys.h is frozen). */
 int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out);
 
-/* C7: also yields the optional "port" key (absent = SG_INGRESS_UNBOUND). */
+/* Also yields the simulated ingress (absent = SG_INGRESS_UNBOUND). */
 int sg_parse_frame_line_port(const char *line, size_t len, sg_can_frame_t *out,
                              uint32_t *port);
 
@@ -334,13 +334,15 @@ static int sc_hexbytes(sg_scan *s, uint8_t out[SG_CAN_MAX_DLC], size_t *nbytes)
  * CONTRACTS §7: unknown or duplicate keys, non-numeric numbers, a data string
  * that is not exactly dlc hex bytes, or a frame that fails sg_frame_validate().
  * A rejected line must be counted as `dropped` by the caller and never PASSed. */
-/* C7: the same parser, also returning the optional `"port"` key. Frames from
+/* The same parser, also returning the optional `"port"` key. Frames from
  * the target's resmgr carry no port in the stream (the node the writer opened is
  * the port, recorded separately), so this exists for the POSIX sim and the
  * sabotage pair that proves identical bytes decide differently by port.
  * Absent port = SG_INGRESS_UNBOUND, which is what a path-less producer has. */
 int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out)
 {
+    /* sgsend consumes frame bytes only. A simulated ingress in the JSON
+     * cannot override the target device selected by the caller. */
     return sg_parse_frame_line_port(line, len, out, NULL);
 }
 
@@ -519,7 +521,7 @@ static int sg_sink_line_port(sg_sink *sink, const sg_gate_t *g,
 
     n = (port < 0)
             ? sg_gate_format_telemetry(g, frame, res, line, sizeof line)
-            : sg_gate_format_telemetry_from(g, frame, res, (uint32_t)port, line,
+            : sg_gate_format_telemetry_sim(g, frame, res, (uint32_t)port, line,
                                             sizeof line);
     if (n == 0u) {
         sink->failed = 1;
@@ -832,9 +834,7 @@ static void sg_st_load_rejects(void)
     SG_ST(sg_gate_bind_signer(g, zero_key) == -1);
     SG_ST(g->signer_bound == 0);
 
-    /* Loading before a signer is bound is a tamper event: counted and
-     * attributed, but NOT a latch (integration plan C6 -- a rejected update
-     * must not stop the traffic the previous policy was deciding). */
+    /* An unbound signer is a counted rejection, not an operator latch. */
     SG_ST(sg_gate_load_policy(g, junk, sizeof junk) == -1);
     SG_ST(g->latched == 0);
     SG_ST(g->panic_reason == (uint32_t)SG_PANIC_NONE);
@@ -852,7 +852,7 @@ static void sg_st_load_rejects(void)
     SG_ST(g->program_valid == 0 && g->latched == 0);
     SG_ST(sg_gate_load_policy(g, junk, (size_t)SG_MAX_POLICY_BYTES + 1u) == -1);
     SG_ST(g->stats.tamper == 2u);
-    SG_ST(g->stats.panics == 0u); /* rejections never latch (C6) */
+    SG_ST(g->stats.panics == 0u); /* rejections do not latch */
     SG_ST(g->last_reject.count == 2u);
 
     memset(&res, 0, sizeof res);
@@ -1023,26 +1023,15 @@ static void sg_sim_line(sg_gate_t *g, sg_sink *sink, const char *line,
     res.fault_code = SG_VM_FAULT_NONE;
 
     {
-        /* C7: a JSONL line may carry an optional "port". When it does, the
-         * frame is evaluated as arriving on that ingress port and the telemetry
-         * record says so; when it does not, this is the unbound path every
-         * existing fixture and target record uses, and the bytes are unchanged. */
         uint32_t port = SG_INGRESS_UNBOUND;
-        int      have_port;
-
-        have_port = (sg_parse_frame_line_port(line, len, &frame, &port) == 0);
-        if (!have_port) {
+        if (sg_parse_frame_line_port(line, len, &frame, &port) != 0) {
+            /* No validated payload: never use a rejected DLC as a length. */
             g->stats.dropped += 1u;
             (void)sg_sink_line(sink, g, &frame, &res);
             return;
         }
-        if (port == SG_INGRESS_UNBOUND) {
-            sg_gate_eval(g, &frame, &res);
-            (void)sg_sink_line(sink, g, &frame, &res);
-        } else {
-            sg_gate_eval_from(g, &frame, port, &res);
-            (void)sg_sink_line_port(sink, g, &frame, &res, (int)port);
-        }
+        sg_gate_eval_from(g, &frame, port, &res);
+        (void)sg_sink_line_port(sink, g, &frame, &res, (int)port);
     }
 }
 
@@ -1267,22 +1256,12 @@ static int sg_cmd_serve(int argc, char **argv)
     }
 
 #if defined(__QNX__)
-    /* On the target the QNX binding owns both the pinned key and the boot-time
-     * sealed policy (sg_gate_qnx.c steps 1 and 2), and it deliberately keeps
-     * /dev/can-gate attached when that policy is rejected so an operator can
-     * still devctl a good image in. Binding the signer and pre-loading the
-     * policy here first would duplicate that sequence and, worse, fight the D5
-     * rule by refusing to start on a rejected boot policy. So the
-     * host CLI hands the QNX driver the runtime config untouched. */
+    /* The QNX binding owns target startup, including policy verification. */
     return sg_qnx_run(&rt) == 0 ? SG_EXIT_OK : SG_EXIT_IO;
 #else
-    /* Host driver path: nothing else loads a policy for us, so the sealed file
-     * handed to `serve` is the one this process runs. A rejection latches and
-     * leaves program_valid == 0, which is why starting anyway still blocks. */
-    /* C9: --lkg opts into the restart path. With it, this process behaves like
-     * the target: the LKG is re-verified on every start and the gate comes up
-     * LATCHED with SG_PANIC_RESTART, and every accepted load mirrors itself to
-     * that file. Without it, nothing about the host path changes. */
+    /* A simulated restart re-verifies the stored envelope and latches.
+     * On first boot the host reads --sealed; without a valid policy all
+     * frames block, independently of the latch. */
     if (lkg != NULL) {
         sg_lkg_io_t io;
         int restored;

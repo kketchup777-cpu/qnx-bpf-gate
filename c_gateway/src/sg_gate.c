@@ -1,20 +1,15 @@
 /* sg_gate.c — the /dev/can-gate state machine.
  * SPDX-License-Identifier: Apache-2.0
  *
- * ZERO OS dependencies on purpose: this translation unit is compiled unchanged
- * into the QNX resource manager (src/sg_gate_qnx.c drives it) and into the host
- * test binaries (src/sg_gate_posix.c drives it). No <stdio.h>, no <unistd.h>,
- * no <fcntl.h>, no clock, no allocation, no globals that change a decision.
+ * The QNX resource manager and host driver compile the same gate core.
+ * Policy decisions require no OS calls, clock or dynamic allocation.
  *
  * Safety model (docs/CONTRACTS.md §2/§3, sg_gate.h):
  *
  *   no policy            -> BLOCK every frame            (fail safe)
- *   rejected policy load -> latch + previous policy off   (fail safe)
+ *   rejected policy load -> record rejection; keep previous policy and latch
  *   latched              -> BLOCK every frame, no VM runs
  *   malformed frame      -> counted `dropped`, never PASSed
- *
- * Every failure path ends in BLOCK. There is no path that ends in PASS by
- * default, which is what makes the sabotage suite meaningful.
  */
 #include "sg_gate.h"
 
@@ -71,10 +66,7 @@ static const uint8_t sg_failsafe_blob[] = {
     0x00, 0x00, 0x60, 0x00, 0xa2, 0x0e
 };
 
-/* Lazily loaded copy of the fail-safe program: 0 = not tried, 1 = loaded and
- * verified, -1 = built-in image is broken (the gate latches forever).
- * sg_gate_init() is the only writer, and it is documented as a one-shot
- * startup call, so this never races with an evaluation on the dispatch thread. */
+/* Cached at startup: 0 = not tried, 1 = verified, -1 = invalid image. */
 static sg_program_t sg_failsafe_prog;
 static int sg_failsafe_state;
 
@@ -194,9 +186,8 @@ void sg_gate_init(sg_gate_t *g)
     g->history_pos = 0u;
     g->history_len = 0u;
 
-    /* Resident fail-safe image: the gate keeps a valid program handle at all
-     * times, but `program_valid` stays 0, so sg_gate_eval() blocks without
-     * executing anything until an operator loads a sealed policy. */
+    /* Keep the built-in handle for inspection. Evaluation blocks without
+     * running it until a sealed policy has been installed. */
     if (sg_failsafe_prepare()) {
         g->prog = sg_failsafe_prog;
     } else {
@@ -237,11 +228,7 @@ int sg_gate_bind_signer(sg_gate_t *g, const uint8_t pubkey[32])
 /* Policy load                                                                */
 /* ------------------------------------------------------------------------- */
 
-/* Record a rejected load. The running policy is left completely untouched: no
- * latch, no program_valid change. A failed *update* is not a reason to stop
- * protecting the bus, which is exactly what D1 got wrong (integration plan C6
- * reverses it deliberately). The caller learns the layer and status, and the
- * previous policy keeps deciding traffic. */
+/* Record the failed check without changing the live program or latch. */
 static void sg_gate_note_reject(sg_gate_t *g, uint32_t layer, uint32_t status)
 {
     g->stats.tamper += 1u;
@@ -274,9 +261,7 @@ int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len)
         return -(int)SG_PANIC_TAMPER;
     }
 
-    /* VERIFY-THEN-SWAP (C6). The candidate is copied into the STAGING buffer,
-     * never over the live one, and every layer below reads only staging. The
-     * live policy_bytes and prog are untouched until the swap at the end. */
+    /* All checks read the staged copy; none may overwrite the live envelope. */
     memcpy(g->staging_bytes, sealed, len);
 
     rc = sg_seal_open(g->signer_pub, g->staging_bytes, len, &payload,
@@ -292,8 +277,7 @@ int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len)
 
     rc = sg_program_load(payload, payload_len, &prog);
     if (rc != (int)SG_LOAD_OK) {
-        /* A budget outside the cap gets its own reason so sabotage output can
-         * tell "malformed" from "asked for too much CPU". */
+        /* Report an invalid instruction budget separately from malformed bytes. */
         uint32_t layer = (rc == (int)SG_LOAD_ERR_BUDGET)
                              ? (uint32_t)SG_PANIC_INSN_BUDGET
                              : (uint32_t)SG_PANIC_TAMPER;
@@ -308,14 +292,18 @@ int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len)
         return -(int)SG_PANIC_VERIFIER;
     }
 
-    /* ACCEPTED. Swap the buffers and the program handle, then publish. The
-     * program's pointers alias g->staging_bytes, so the buffer exchange and the
-     * prog assignment must happen together; `program_valid` is the only store
-     * that makes the new policy reachable, and it goes last.
+    /* ACCEPTED. Copy the verified envelope and rebase every borrowed view
+     * before installing the handle. The dispatch thread serializes load and
+     * evaluation; the next candidate is free to overwrite staging.
      *
      * An existing latch is deliberately NOT cleared: only an operator
      * (devctl LATCH_CLEAR with the token) may release a latched gate. */
     memcpy(g->policy_bytes, g->staging_bytes, len);
+    prog.blob = g->policy_bytes + (prog.blob - g->staging_bytes);
+    prog.rule_start = (const uint16_t *)(const void *)(g->policy_bytes +
+        ((const uint8_t *)prog.rule_start - g->staging_bytes));
+    prog.insns = (const sg_bpf_insn_t *)(const void *)(g->policy_bytes +
+        ((const uint8_t *)prog.insns - g->staging_bytes));
     g->policy_len = payload_len;
     g->sealed_len = len;
     g->prog = prog;
@@ -327,22 +315,10 @@ int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len)
 }
 
 /* ------------------------------------------------------------------------- */
-/* C9: restart from the last known good policy                                */
+/* Restart from the last known good policy                                   */
 /* ------------------------------------------------------------------------- */
-/* The DECISION lives here; the FILE I/O does not. sg_gate.c is the
- * OS-independent, fully deterministic core (eval check c:gate-core-os-free), and
- * reading /dev/shmem on QNX or a path on macOS belongs to the platform layer.
- *
- * So the platform supplies two callbacks and this file owns only the policy:
- * what counts as a restart, whether the stored bytes are trustworthy, and what
- * state the gate must be left in. That also means the boot decision is unit
- * testable on the host with no files at all.
- *
- * The plan's rule, literally: the LKG is used only when the boot epoch has
- * passed 1. persist() stores epoch 1, so the FIRST start after a policy was
- * approved sees 2 and restores; a start with no epoch at all sees 1 and falls
- * back to the firmware boot policy.
- */
+/* A stored epoch of zero means first boot. A positive epoch allows a stored
+ * envelope to be considered, but it must pass the normal policy load checks. */
 int sg_gate_boot_from_lkg(sg_gate_t *g, sg_lkg_io_t *io)
 {
     uint8_t  buf[SG_MAX_POLICY_BYTES];
@@ -360,9 +336,7 @@ int sg_gate_boot_from_lkg(sg_gate_t *g, sg_lkg_io_t *io)
         return -1;
     }
 
-    /* Bump FIRST and unconditionally. If the process dies while re-verifying,
-     * the next start must still see > 1 and try again; a corrupt LKG must not be
-     * able to demote us back to "first boot" by repeatedly crashing us. */
+    /* Record this boot before attempting to restore the policy. */
     (void)io->write_epoch(io->ctx, epoch + 1);
 
     rc = io->read_bytes(io->ctx, buf, sizeof buf, &n);
@@ -373,10 +347,8 @@ int sg_gate_boot_from_lkg(sg_gate_t *g, sg_lkg_io_t *io)
         return 0;   /* stored but never booted from: still a first boot */
     }
 
-    /* A restart: the FULL load path, signature included. Nothing about "it
-     * worked last time" is trusted. A rejection is a reject -- the previous
-     * policy is not available at boot, so the gate keeps no program and the
-     * caller latches it visibly. */
+    /* Return the restart indication whether verification succeeds or fails;
+     * the caller must latch in both cases. */
     if (sg_gate_load_policy(g, buf, n) != 0) {
         return 1;
     }
@@ -491,14 +463,7 @@ void sg_gate_latch(sg_gate_t *g, uint32_t reason)
     }
     g->latched = 1;
     g->panic_reason = reason;
-    /* A latch PAUSES a verified program; it must not destroy it. sg_gate_eval()
-     * already refuses to run anything while `latched` is set, so clearing
-     * program_valid here is redundant *and* destructive: it meant an operator
-     * could CLEAR the latch and still have no policy to run, with no way back
-     * short of a reload. T2 hit exactly that on the target.
-     *
-     * Counters other than panics are left alone: sg_gate_latch() reports a
-     * state change, it does not evaluate. */
+    /* A latch suspends evaluation without invalidating the verified program. */
 }
 
 int sg_gate_latch_clear(sg_gate_t *g, uint64_t token)
@@ -509,19 +474,7 @@ int sg_gate_latch_clear(sg_gate_t *g, uint64_t token)
     g->latched = 0;
     g->panic_reason = (uint32_t)SG_PANIC_NONE;
 
-    /* C6: "sg_gate_latch_clear re-enables a still-valid program." The program is
-     * only ever set to valid by a fully verified, signature-checked load, so if
-     * it is still valid it is still the operator's intended policy and clearing
-     * the latch must let it run again.
-     *
-     * This used to force program_valid = 0, which meant an operator could clear
-     * the latch and still have NO traffic decided -- the fail-safe would hold
-     * forever with no way back short of a reload, and sgctl info would report a
-     * zero policy hash while generation claimed a load had happened. T2 caught
-     * exactly that on the target.
-     *
-     * If there is no valid program (a rejected load, or a corrupt LKG on
-     * restart), program_valid is already 0 and the gate stays shut: correct. */
+    /* Leave program_valid unchanged: an empty gate still blocks. */
     return 0;
 }
 
@@ -627,14 +580,12 @@ static void sb_key(sg_sb *b, const char *key, unsigned long long v)
     sb_u64(b, v);
 }
 
-/* Shared body. `ingress` < 0 means "no port known": the C7 keys are omitted
- * entirely rather than emitted as a fake 0, so an old consumer sees exactly the
- * bytes it saw before and a new one can tell "unbound" from "port 0 is a real
- * port" (no real port is 0). */
+/* Negative ingress omits optional fields. The target logs a length; host
+ * replay can additionally include the simulated payload for the dashboard. */
 static size_t sg_gate_telemetry_body(const sg_gate_t *g,
                                      const sg_can_frame_t *frame,
                                      const sg_vm_result_t *res,
-                                     int ingress, char *buf, size_t cap)
+                                     int ingress, int payload, char *buf, size_t cap)
 {
     char tmp[SG_TELEMETRY_JSON_MAX];
     sg_sb b;
@@ -674,6 +625,19 @@ static size_t sg_gate_telemetry_body(const sg_gate_t *g,
     if (ingress >= 0) {
         sb_key(&b, "port", (unsigned long long)(uint32_t)ingress);
         sb_key(&b, "len", (unsigned long long)frame->dlc);
+        if (payload) {
+            static const char hex[] = "0123456789abcdef";
+            size_t i;
+            if (frame->dlc > sizeof frame->data) {
+                return 0u;
+            }
+            sb_lit(&b, ",\"data\":\"");
+            for (i = 0u; i < frame->dlc; ++i) {
+                sb_ch(&b, hex[frame->data[i] >> 4]);
+                sb_ch(&b, hex[frame->data[i] & 0x0fu]);
+            }
+            sb_ch(&b, '"');
+        }
     }
     sb_ch(&b, '}');
 
@@ -691,7 +655,7 @@ size_t sg_gate_format_telemetry(const sg_gate_t *g, const sg_can_frame_t *frame,
                                 const sg_vm_result_t *res, char *buf,
                                 size_t cap)
 {
-    return sg_gate_telemetry_body(g, frame, res, -1, buf, cap);
+    return sg_gate_telemetry_body(g, frame, res, -1, 0, buf, cap);
 }
 
 size_t sg_gate_format_telemetry_from(const sg_gate_t *g,
@@ -699,5 +663,13 @@ size_t sg_gate_format_telemetry_from(const sg_gate_t *g,
                                      const sg_vm_result_t *res,
                                      uint32_t ingress, char *buf, size_t cap)
 {
-    return sg_gate_telemetry_body(g, frame, res, (int)ingress, buf, cap);
+    return sg_gate_telemetry_body(g, frame, res, (int)ingress, 0, buf, cap);
+}
+
+size_t sg_gate_format_telemetry_sim(const sg_gate_t *g,
+                                    const sg_can_frame_t *frame,
+                                    const sg_vm_result_t *res,
+                                    uint32_t ingress, char *buf, size_t cap)
+{
+    return sg_gate_telemetry_body(g, frame, res, (int)ingress, 1, buf, cap);
 }

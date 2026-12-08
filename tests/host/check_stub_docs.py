@@ -3,12 +3,11 @@
 
 SPDX-License-Identifier: Apache-2.0
 
-Integration plan C1 acceptance: "every stub prototype line is preceded by a URL
-comment". The reason is not decoration. The stubs in c_gateway/qnx_stub/ exist so
+Each stub prototype needs a documentation citation. The stubs in c_gateway/qnx_stub/ exist so
 that the QNX binding can be compiled and type-checked with no SDP installed, and
 their only claim to truth is that they match the documented QNX 8.0 API. When a
 stub is written to match our code instead of the docs, wrong calls compile
-happily — that is exactly what integration plan defects D4 and D5 were. A
+without warning. A
 citation requirement turns "did you check?" into something a machine answers.
 
 Rule enforced, per declaration:

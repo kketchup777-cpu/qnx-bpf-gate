@@ -21,7 +21,7 @@
 //! 11. `SG_VERIFY_ERR_REACH`   unreachable instruction
 //! 12. `SG_VERIFY_ERR_GRANT`   program never reads the frame
 //! 13. `SG_VERIFY_ERR_DEPTH`   call/subprogram depth exhausted
-//! 14. `SG_VERIFY_ERR_FUEL`    longest CFG path exceeds the budget (C8)
+//! 14. `SG_VERIFY_ERR_FUEL`    longest CFG path exceeds the budget
 //!
 //! No loops is a consequence of rule 5: every jump is forward, and the last
 //! instruction is an unconditional `EXIT`, so the program terminates.
@@ -53,7 +53,7 @@ pub enum VerifyStatus {
     Shift,
     Grant,
     Depth,
-    /// C8: the longest path through the CFG exceeds the declared budget, so the
+    /// The longest path through the CFG exceeds the declared budget, so the
     /// program could not be proven to finish inside it.
     Fuel,
 }
@@ -306,7 +306,7 @@ pub fn verify_insns(insns: &[Insn], budget: u32) -> Result<VerifyReport, VerifyE
             class::JMP | class::JMP32 => match insn.op_bits() {
                 jmp_op::EXIT => {}
                 jmp_op::CALL => {
-                    // 2 = SG_HELPER_INGRESS (C7). It takes no argument and
+                    // 2 = SG_HELPER_INGRESS. It takes no argument and
                     // needs no context pointer, but it is a registered helper
                     // and it counts toward the grant rule like any CALL.
                     if insn.imm != crate::bpf::ID_CLASS_UNKNOWN as i32
@@ -424,7 +424,7 @@ pub fn verify_insns(insns: &[Insn], budget: u32) -> Result<VerifyReport, VerifyE
         ));
     }
 
-    // Rule 14 (C8): the budget must cover the LONGEST PATH, not just the
+    // Rule 14: the budget must cover the LONGEST PATH, not just the
     // instruction count. Backward jumps are already refused, so the CFG is a
     // DAG; one descending pass solves it. This mirrors sg_program_verify() in
     // c_gateway/src/sg_vm.c exactly, so `compile` and `sgate` agree on what is
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn rejects_unregistered_helper() {
-        // 3 is above the highest registered helper (2 = ingress, C7).
+        // 3 is above the highest registered helper (2 = ingress).
         let p = program(vec![Insn::call(3), Insn::mov64_imm(0, 0), Insn::exit()]);
         assert_eq!(verify(&p).unwrap_err().status, VerifyStatus::Helper);
     }

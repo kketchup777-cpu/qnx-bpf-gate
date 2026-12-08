@@ -2,8 +2,6 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
- * Integration plan C3, fixing defect D2.
- *
  * Why this file exists
  * --------------------
  * A QNX dcmd is not a bare integer: the kernel packs a direction and a payload
@@ -15,9 +13,8 @@
  * get_device_direction() reports DEVDIR_NONE, so a POLICY_LOAD would arrive
  * with no body and an INFO reply would be discarded.
  *
- * So the host-facing numbers stay, and the QNX binding translates them into
- * properly encoded commands here. On the host this header is not compiled at
- * all; it exists for the target build and for the stub syntax check.
+ * The host-facing numbers stay fixed. The target build and host stub syntax
+ * check use the encoded commands below.
  *
  * Encoding, per the QNX 8.0 C Library Reference:
  *   https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/d/devctl.html
@@ -52,13 +49,9 @@
 
 /* POLICY_LOAD carries a sealed envelope *to* the resource manager, which
  * answers with a sg_policy_info_t. That is bidirectional, so it is __DIOTF:
- * the request body is the seal (an opaque byte string, sized here by its fixed
- * prefix plus the largest payload), and the reply is the info struct.
- *
- * The dcmd's declared size only needs to be an upper bound for the copy-in of
- * the header; the real length travels in the io_devctl_t nbytes field and the
- * driver reads it with resmgr_msgread(). Using the maximum keeps one command
- * number for every policy size. */
+ * the encoded size is the size of the reply struct. The variable-length
+ * request carries its byte count in io_devctl_t; the driver reads the seal
+ * with resmgr_msgread(). The command number is independent of policy size. */
 #define SG_QNX_DCMD_POLICY_LOAD \
     __DIOTF(_DCMD_MISC, 0x01, sg_policy_info_t)
 
@@ -81,20 +74,8 @@
 /* ------------------------------------------------------------------------- */
 /* Compile-time proof that the direction bits really are set.                 */
 /* ------------------------------------------------------------------------- */
-/* These are the assertions that would have caught D2. They run in the host
- * stub build (make -f Makefile.qnx check-qnx-static) and on the target, and
- * they fail the build if anyone "simplifies" a command back to a bare integer.
- *
- * get_device_direction() is declared in <devctl.h>; the stub implements it with
- * the same bit layout the kernel uses, so the assertion is meaningful on the
- * host too. */
-/* SG_DEV_DIR()/SG_DEV_CMD() are the compile-time decoders. QNX's own devctl.h
- * supplies constant macros for this; in the static-check build they come from
- * qnx_stub/devctl.h. Using them (rather than the runtime functions) is what
- * lets these assertions be evaluated by the compiler at all. */
-/* The real <devctl.h> provides get_device_direction()/get_device_command() as
- * MACROS over the direction bits, and no _DCMD_DIR/_DCMD_CMD at all, so both
- * build modes can use the same spelling. */
+/* Use constant-expression decoders so both the SDP and host stub builds
+ * check the packing at compile time. */
 #if defined(__QNX__)
 #  define SG_DEV_DIR(d) get_device_direction((unsigned)(d))
 #  define SG_DEV_CMD(d) get_device_command((unsigned)(d))
@@ -129,8 +110,7 @@ _Static_assert(SG_DEV_CMD(SG_QNX_DCMD_STATS) !=
                SG_DEV_CMD(SG_QNX_DCMD_POLICY_INFO),
                "commands must remain distinguishable");
 
-/* A load must not be mistakable for a read: this is the specific inversion
- * that D2 would have produced. */
+/* A directionless command cannot transfer the seal. */
 _Static_assert(SG_DEV_DIR(SG_QNX_DCMD_POLICY_LOAD) != DEVDIR_NONE,
                "POLICY_LOAD must not be directionless");
 

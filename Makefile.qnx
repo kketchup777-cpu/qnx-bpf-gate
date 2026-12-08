@@ -56,7 +56,7 @@ WARN := -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion \
 # -D_POSIX_C_SOURCE was actively hiding the API we need. Do not add
 # -D_POSIX_C_SOURCE here; QNX gives POSIX 2008 by default.
 QNX_CFLAGS := $(CSTD) $(WARN) -O2 $(QNX_FLAGS) -I $(INC) -D_QNX_SOURCE=1
-# libsecpol supplies secpol_* (C11). It is part of the QNX 8.0 runtime, so this
+# libsecpol supplies secpol_*. It is part of the QNX 8.0 runtime, so this
 # adds no external dependency; without it the reference to secpol_get_permission
 # is simply undefined at link time.
 QNX_LDFLAGS := $(QNX_FLAGS) -lsecpol
@@ -90,9 +90,7 @@ MAIN_OBJS := $(MAIN_SRCS:$(SRC)/%.c=$(OBJ)/%.o)
 MAIN_OBJS := $(filter-out $(LIB_OBJS),$(MAIN_OBJS))
 
 BIN      := $(OBJ)/can-gate
-# Target-side tools (integration plan C4/C5, defect D7). Without these nothing
-# on the target can load a policy, send a frame or arm HAM, so the demo could not
-# run at all.
+# Target-side clients for policy control, frame ingress and HAM registration.
 CTL      := $(OBJ)/sgctl
 SEND     := $(OBJ)/sgsend
 HARM     := $(OBJ)/sg-ham-arm
@@ -154,8 +152,7 @@ $(OBJ)/libsgate.a: $(LIB_OBJS)
 
 lib: $(OBJ)/libsgate.a
 
-# The binary links either slice C's main (sg_main.c) or the QNX binding's own
-# guarded main(), whichever MAIN_SRCS resolved to above — exactly one entry point.
+# The resource manager supplies the target entry point.
 $(BIN): $(LIB_OBJS) $(MAIN_OBJS)
 	@mkdir -p $(OBJ)
 	$(QCC) $(QNX_LDFLAGS) $(LIB_OBJS) $(MAIN_OBJS) -o $@
@@ -191,7 +188,7 @@ check-host:
 	@echo "check-host: $(words $(HOST_SRCS)) sources OK (excludes sg_gate_qnx.c)"
 
 # Host syntax check of the QNX driver: no SDP needed, the shims in $(STUB) stand
-# in for <sys/resmgr.h> etc. This is the check that runs on this MacBook. It also
+# in for <sys/resmgr.h> and related headers. The host compiler also
 # compiles the guarded main() entry point (SG_QNX_PROVIDE_MAIN) so the target
 # argv contract and the latched-exit behaviour are type-checked, not just prose.
 check-qnx-static:
@@ -201,10 +198,10 @@ check-qnx-static:
 	    -DSG_QNX_STATIC_CHECK=1 -DSG_QNX_PROVIDE_MAIN=1 \
 	    -fsyntax-only $(SRC)/sg_gate_qnx.c
 	@# The devctl direction assertions in sg_devctl.h need foldable
-	@# definitions, not just declarations (integration plan C3).
+	@# definitions, not just declarations.
 	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
 	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(STUB)/shim.c
-	@# Target-only tools: HAM arming (C5) and the control/send clients (C4).
+	@# Target-only tools: HAM arming and the control/send clients.
 	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \
 	    -DSG_QNX_STATIC_CHECK=1 -fsyntax-only $(SRC)/sg_ham_arm.c
 	$(CC) $(CSTD) $(WARN) -I $(INC) -I $(STUB) \

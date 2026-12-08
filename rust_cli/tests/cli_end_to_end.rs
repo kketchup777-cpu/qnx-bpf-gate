@@ -287,10 +287,8 @@ fn reference_policies_gate_frames_as_documented() {
         dlc: u8,
         data: [u8; 8],
         want: u32,
-        /// C7: the port these frames arrive on. steer_guard now requires the
-        /// chassis port for 0x120, so this table has to say which port it is
-        /// testing -- otherwise it silently tests the unbound case, where the
-        /// correct answer is BLOCK for every steering frame.
+        /// Port on which the frame arrives. steer_guard blocks 0x120 unless
+        /// it arrives on the chassis port, including when no port is bound.
         ingress: u32,
     }
 
@@ -305,13 +303,11 @@ fn reference_policies_gate_frames_as_documented() {
     throttle_over[0] = 251;
 
     let cases = [
-        // steer_guard: default pass, five block rules. C7 added the source
-        // identity rule, so a steering frame is only PASSable from the chassis
-        // port -- the ingress field below is what makes that explicit.
+        // steer_guard: default pass, five block rules.
         Case { policy: "steer_guard.spec", label: "steering in range", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_PASS, ingress: bpf::INGRESS_CHASSIS },
         Case { policy: "steer_guard.spec", label: "steering over torque", can_id: 0x120, dlc: 8, data: over_torque, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_CHASSIS },
         Case { policy: "steer_guard.spec", label: "steering short dlc", can_id: 0x120, dlc: 4, data: data_in_range, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_CHASSIS },
-        // C7 headline: byte-identical frame, wrong port -> BLOCK.
+        // Same frame bytes as the first case, different port: BLOCK.
         Case { policy: "steer_guard.spec", label: "steering from infotainment", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_INFOTAINMENT },
         Case { policy: "steer_guard.spec", label: "steering unbound", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_UNBOUND },
         Case { policy: "steer_guard.spec", label: "throttle in range", can_id: 0x130, dlc: 8, data: throttle_ok, want: bpf::VERDICT_PASS, ingress: bpf::INGRESS_CHASSIS },

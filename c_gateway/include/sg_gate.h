@@ -1,17 +1,8 @@
 /* sg_gate.h — the /dev/can-gate state machine, independent of the OS binding.
  * SPDX-License-Identifier: Apache-2.0
  *
- * This file is the whole product logic: policy acceptance, frame evaluation,
- * fail-safe latching, telemetry accounting. It has ZERO OS dependencies so it
- * compiles and runs identically under:
- *
- *   __QNX__    -> src/sg_gate.c is driven by src/sg_gate_qnx.c
- *                 (resmgr_attach + io_write + devctl + SCHED_FIFO + ham)
- *   POSIX/mac  -> the same src/sg_gate.c is driven by src/sg_gate_posix.c
- *                 (plain read/write on a character device or a FILE*)
- *
- * Nothing here is QNX-conditional: the safety behaviour under test on macOS is
- * the exact code path that runs on the target.
+ * The QNX resource manager and POSIX host driver share this interface for
+ * policy loading, frame evaluation, latch control and telemetry.
  */
 #ifndef SG_GATE_H
 #define SG_GATE_H
@@ -28,24 +19,18 @@ extern "C" {
 #define SG_GATE_MAX_FRAME_HISTORY 8u
 
 typedef struct sg_gate {
-    /* Identity of the pinned signer. Set once by sg_gate_bind_signer(). */
+    /* Pinned signer used to verify candidate policies. */
     uint8_t  signer_pub[32];
     int      signer_bound;
 
-    /* The immutable policy image. Copied once at load, never mutated, so a
-     * hot-swap cannot tear a program that is mid-evaluation. The evaluator is
-     * single-threaded by construction (one resmgr thread, SCHED_FIFO), which
-     * is the same discipline QNX resource managers use for io_write(). */
+    /* Last accepted envelope; only a successful load replaces it. Callers
+     * serialize loads and evaluations on the same gate. */
     uint8_t  policy_bytes[SG_MAX_POLICY_BYTES];
     size_t   policy_len;      /* payload bytes, i.e. the SGBF image          */
     size_t   sealed_len;      /* whole envelope incl. prefix + signature     */
 
-    /* Staging buffer for C6 verify-then-swap. A candidate envelope is validated
-     * entirely inside `staging_bytes`; only after every layer passes are the
-     * two buffers exchanged. This is what lets a REJECTED load keep the running
-     * policy (integration plan C6, fixing defect D1), instead of the old
-     * behaviour where the memcpy happened before any check and a rejection had
-     * already destroyed the live policy. */
+    /* Candidate storage only. After validation the envelope is copied to
+     * policy_bytes; every borrowed pointer in the accepted prog refers there. */
     uint8_t  staging_bytes[SG_MAX_POLICY_BYTES];
 
     /* The most recent rejected load, for incident reporting. `layer` is the
@@ -89,15 +74,14 @@ void sg_gate_init(sg_gate_t *g);
  * Returns 0 on success, -1 on bad arguments. */
 int sg_gate_bind_signer(sg_gate_t *g, const uint8_t pubkey[32]);
 
-/* Hot-swap a sealed policy. This is the ONLY path that changes behaviour:
+/* Install a sealed policy:
  *   - verify signature (Ed25519 over the domain-separated digest)
  *   - verify payload hash
  *   - framing (magic/ABI/sizes/CRC)          -> SG_PANIC_TAMPER on failure
  *   - static verification (opcodes/grants)   -> SG_PANIC_VERIFIER
- *   - then, atomically, replace the program and bump generation
- * A rejected load NEVER leaves the gate without a working policy: on failure
- * the latch fires (fail-safe) and the previous policy stays inactive. This is
- * deliberate: a failed safety-policy update is a safety event, not a no-op.
+ *   - replace the program and increment generation after all checks pass
+ * A rejected load records the failure without changing the latch or the live
+ * policy. If there was no accepted policy, the gate continues to block.
  *
  * Returns 0 on success; on failure returns the negative reason code
  * (-SG_PANIC_TAMPER / -SG_PANIC_VERIFIER / -SG_PANIC_INSN_BUDGET) so the caller
@@ -109,21 +93,16 @@ int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len);
  * The gate's counters and history are updated exactly once per call. */
 void sg_gate_eval(sg_gate_t *g, const sg_can_frame_t *frame, sg_vm_result_t *out);
 
-/* C7: evaluate a frame that arrived on a known ingress port. sg_gate_eval() is
- * the SG_INGRESS_UNBOUND wrapper, so every existing call site keeps its old
- * meaning and a policy that requires a real port rejects an unbound frame. */
+/* Evaluate using the supplied ingress identity. sg_gate_eval() passes
+ * SG_INGRESS_UNBOUND when no ingress identity is available. */
 void sg_gate_eval_from(sg_gate_t *g, const sg_can_frame_t *frame,
                        uint32_t ingress, sg_vm_result_t *out);
 
 /* ------------------------------------------------------------------------- */
-/* C9: restart from the last known good policy                                */
+/* Restart from the last known good policy                                   */
 /* ------------------------------------------------------------------------- */
 
-/* The gate core is deliberately OS-free (eval check c:gate-core-os-free), so it
- * cannot open a file. The platform supplies these three callbacks and the CORE
- * owns the decision: what counts as a restart, whether the stored bytes are
- * trustworthy, and what state the gate is left in. That keeps the boot rule unit
- * testable on the host with no filesystem at all.
+/* Platform callbacks for the persisted boot epoch and sealed policy:
  *
  *   read_epoch(ctx)                  -> the stored boot epoch, 0 if absent, <0 error
  *   write_epoch(ctx, v)              -> 0 on success
@@ -136,23 +115,24 @@ typedef struct sg_lkg_io {
     int (*read_bytes)(void *ctx, uint8_t *buf, size_t cap, size_t *out_len);
 } sg_lkg_io_t;
 
-/* Returns 1 when a restart was detected and handled (the caller MUST latch the
- * gate with SG_PANIC_RESTART), 0 when there is nothing to restore (use the boot
- * policy), and -1 on a hard I/O error. */
+/* Returns 1 after attempting to load a stored policy on restart; the caller
+ * must latch with SG_PANIC_RESTART even if verification failed. Returns 0 on
+ * first boot or when no image was read, and -1 for invalid arguments or an
+ * epoch read error. */
 int sg_gate_boot_from_lkg(sg_gate_t *g, sg_lkg_io_t *io);
 
 /* The gate's current envelope, for the platform to mirror to its LKG file. NULL
  * or 0 when no verified program is installed. */
 const uint8_t *sg_gate_sealed_bytes(const sg_gate_t *g, size_t *out_len);
 
-/* Fail-safe latch. Idempotent: a second call increments stats.panics only if
- * the gate was not already latched. */
+/* Record the reason and suspend evaluation. Only the transition into the
+ * latched state increments stats.panics. */
 void sg_gate_latch(sg_gate_t *g, uint32_t reason);
 
 /* Operator recovery: only clears the latch when `token` matches
  * SG_LATCH_CLEAR_TOKEN. Returns 0 on success, -1 on wrong token.
- * Clearing the latch does NOT restore traffic: the policy is still inactive,
- * so the gate keeps blocking until a fresh sealed policy is loaded. */
+ * Clearing resumes evaluation of an installed policy. With no verified
+ * policy, the gate continues to block. */
 int sg_gate_latch_clear(sg_gate_t *g, uint64_t token);
 
 /* Fill *out with the current advertised policy identity. */
@@ -167,14 +147,17 @@ size_t sg_gate_format_telemetry(const sg_gate_t *g, const sg_can_frame_t *frame,
                                 const sg_vm_result_t *res,
                                 char *buf, size_t cap);
 
-/* C7: the same line, plus the ingress port and the payload in hex. Kept as a
- * separate entry point so every existing golden telemetry vector stays valid
- * and byte-identical; the resmgr (which is the only thing that knows a port)
- * calls this one. */
+/* Resource manager: report the node's ingress and frame length, not payload. */
 size_t sg_gate_format_telemetry_from(const sg_gate_t *g,
                                      const sg_can_frame_t *frame,
                                      const sg_vm_result_t *res,
                                      uint32_t ingress, char *buf, size_t cap);
+
+/* Host replay: also report the validated frame payload, as lowercase hex. */
+size_t sg_gate_format_telemetry_sim(const sg_gate_t *g,
+                                    const sg_can_frame_t *frame,
+                                    const sg_vm_result_t *res,
+                                    uint32_t ingress, char *buf, size_t cap);
 
 /* Strict frame validation before the VM sees anything (the resmgr must never
  * hand the VM a malformed frame). Returns 1 if acceptable, 0 if it must be
