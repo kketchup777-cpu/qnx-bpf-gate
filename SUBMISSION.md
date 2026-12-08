@@ -1,7 +1,7 @@
 # Devpost submission — QNX Global Hackathon 2026
 
-Paste-ready answers for every field of the Devpost form, in form order. The only
-value still to fill is `<VIDEO_URL>` (public YouTube, under 3:00).
+Paste-ready answers for every field of the Devpost form, in form order. All links and
+figures in this file are final (public YouTube demo: 2:42, under the 3:00 judged window).
 
 Host results come from `./eval.sh`. The quoted target output is historical: it comes from a prior gateway revision running on a QEMU image without an enforcing security policy, not the current hardened binary. We do not publish evaluations of QNX-provided software (licence §4.6(i)).
 
@@ -34,7 +34,7 @@ The tutorial's `cg-ctl` stages and commits unsigned `.cgb` bundles; it is not th
 ## Video
 
 ```
-<VIDEO_URL>
+https://youtu.be/GkQ0rxIIC-Q
 ```
 
 ## Try it out
