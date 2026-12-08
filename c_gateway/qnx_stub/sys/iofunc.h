@@ -69,10 +69,11 @@ typedef struct _iofunc_attr {
     iov_t               count;
 } iofunc_attr_t;
 
-/* The library's own OCB. A driver that extends the OCB sets RESMGR_OCB_T to
- * its own struct, embeds this as the first member, and supplies
- * iofunc_ocb_calloc/iofunc_ocb_free — exactly the pattern
- * src/sg_gate_qnx.c uses (struct sg_ocb). */
+/* The library's own OCB. A driver that extends the OCB sets RESMGR_OCB_T to its
+ * own struct, embeds this as the first member, and supplies
+ * iofunc_ocb_calloc/iofunc_ocb_free. The gate does NOT extend it (C1 removed the
+ * extension when the write()-based arming path went away); it uses this one
+ * as-is and reads ->attr to identify the node a frame arrived on (C7). */
 typedef struct _iofunc_ocb {
     iofunc_attr_t *attr;
     uint32_t       flags;

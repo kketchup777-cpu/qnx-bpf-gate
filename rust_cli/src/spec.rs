@@ -134,6 +134,11 @@ pub enum Field {
     Dlc,
     /// `field=flags`.
     Flags,
+    /// `field=ingress` (C7) → helper call, not a context load: the port the frame
+    /// arrived on. It is deliberately a distinct variant so the emitter knows to
+    /// emit `call SG_HELPER_INGRESS` instead of an LDX, and so a policy author
+    /// cannot mistake it for a frame field a sender could influence.
+    Ingress,
     /// `field=none` → no field load; the rule compares against the id class.
     None,
     /// `field=uN@off` → `data[off .. off+size)`.
@@ -145,7 +150,7 @@ impl Field {
     pub fn width(self) -> u8 {
         match self {
             Field::Id => 4,
-            Field::Dlc | Field::Flags => 1,
+            Field::Dlc | Field::Flags | Field::Ingress => 1,
             Field::None => 4,
             Field::Data { width, .. } => width,
         }
@@ -167,6 +172,7 @@ impl Field {
             Field::Id | Field::None => CTX_OFF_ID,
             Field::Dlc => CTX_OFF_DLC,
             Field::Flags => crate::bpf::CTX_OFF_FLAGS,
+            Field::Ingress => 0, /* unused: emitted as a helper call */
             Field::Data { off, .. } => CTX_OFF_DATA + off as i32,
         }
     }
@@ -177,6 +183,7 @@ impl Field {
             Field::Id => "id".to_string(),
             Field::Dlc => "dlc".to_string(),
             Field::Flags => "flags".to_string(),
+            Field::Ingress => "ingress".to_string(),
             Field::None => "none".to_string(),
             Field::Data { width, off } => format!("u{}@{}", width * 8, off),
         }
@@ -607,13 +614,14 @@ fn parse_field(lineno: usize, text: &str) -> Result<Field, SpecError> {
         "id" => return Ok(Field::Id),
         "dlc" => return Ok(Field::Dlc),
         "flags" => return Ok(Field::Flags),
+        "ingress" => return Ok(Field::Ingress),
         "none" => return Ok(Field::None),
         _ => {}
     }
     let (type_part, off_part) = text.split_once('@').ok_or_else(|| SpecError {
         lineno,
         message: format!(
-            "field={:?} must be dlc|flags|id|none or u8@N|u16@N|u32@N|u64@N",
+            "field={:?} must be dlc|flags|id|ingress|none or u8@N|u16@N|u32@N|u64@N",
             text
         ),
     })?;
@@ -790,6 +798,13 @@ pub fn compile(spec: &Spec, initial_hash: [u8; 32]) -> ProgramSpec {
                 0
             }
             Field::Id => 2,
+            Field::Ingress => {
+                // C7: the port is NOT a context field -- a sender could write
+                // any bytes it liked, but it cannot choose the node it opened.
+                // So this is a helper call returning the ingress port in r0.
+                insns.push(Insn::call(bpf::HELPER_INGRESS as i32));
+                0
+            }
             _ => {
                 insns.push(Insn::new(
                     class::LDX | rule.field.size_bits() | bpf::MODE_MEM,

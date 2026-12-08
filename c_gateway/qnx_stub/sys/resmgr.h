@@ -20,6 +20,12 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+/* C7: RESMGR_OCB_T points at the library OCB (see neutrino.h) so io_write() can
+ * read ocb->attr to learn which node the write came from. Declare the tag here
+ * so the prototypes below do not introduce it at function scope. On the target
+ * the real <sys/iofunc.h> provides the full definition. */
+struct _iofunc_ocb;
+
 /* ------------------------------------------------------------------------- */
 /* Constants                                                                  */
 /* ------------------------------------------------------------------------- */

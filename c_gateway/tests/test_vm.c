@@ -658,10 +658,11 @@ static void test_verify_rejections(void)
     ins[1] = EXIT_I();
     expect_verify(ins, 2u, 0u, SG_VERIFY_ERR_STACK, "unaligned DW stack access");
 
-    /* CALL to an unregistered helper id. */
-    ins[0] = CALL_I(2);
+    /* CALL to an unregistered helper id. 3 is above the highest registered
+     * helper now that 2 is SG_HELPER_INGRESS (C7). */
+    ins[0] = CALL_I(3);
     ins[1] = EXIT_I();
-    expect_verify(ins, 2u, 0u, SG_VERIFY_ERR_HELPER, "CALL imm=2");
+    expect_verify(ins, 2u, 0u, SG_VERIFY_ERR_HELPER, "CALL imm=3");
 
     /* Division by an immediate zero. */
     ins[0] = ALU_K(SG_BPF_OP_DIV, 0u, 0);
@@ -1120,7 +1121,7 @@ static void test_names_and_abi(void)
     CHECK_EQ_INT(SG_MAX_INSN_PER_INVOCATION, 4096u);
     CHECK_EQ_INT(SG_MAX_PROGRAM_INSNS, 1024u);
     CHECK_EQ_INT(SG_MAX_RULES, 32u);
-    CHECK_EQ_INT(SG_HELPER_COUNT, 2u);
+    CHECK_EQ_INT(SG_HELPER_COUNT, 3u);   /* + SG_HELPER_INGRESS (C7) */
     CHECK_EQ_INT(SG_SIGBLOCK_BYTES, 46u);
 
     for (i = SG_LOAD_OK; i <= SG_LOAD_ERR_TRAILER; i++) {

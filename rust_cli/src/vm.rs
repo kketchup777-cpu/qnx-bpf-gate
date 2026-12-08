@@ -143,7 +143,18 @@ pub fn verdict_name(verdict: u32) -> &'static str {
 
 impl Loaded {
     /// Execute one frame. Deterministic: same (program, frame) → same result.
+    ///
+    /// This is the UNBOUND form (C7): ingress is `INGRESS_UNBOUND`, exactly like
+    /// C `sg_gate_eval()`. A policy that requires a concrete port therefore
+    /// blocks here rather than passing, which keeps host and target agreeing.
     pub fn exec(&self, frame: &CanFrame) -> VmResult {
+        self.exec_from(frame, crate::bpf::INGRESS_UNBOUND)
+    }
+
+    /// Execute one frame as arriving on `ingress`. The port comes from the call
+    /// site (in the gateway, from the /dev node the writer opened), never from
+    /// the frame, so identical bytes on two paths are distinguishable.
+    pub fn exec_from(&self, frame: &CanFrame, ingress: u32) -> VmResult {
         let mut regs = [0u64; 11];
         let ctx = frame.to_ctx();
         let mut stack = [0u8; STACK_SIZE];
@@ -171,7 +182,7 @@ impl Loaded {
             last_index = here;
             pc += 1;
 
-            match exec_one(&mut regs, &mut stack, &ctx, insn) {
+            match exec_one(&mut regs, &mut stack, &ctx, insn, ingress) {
                 Ok(Step::Next) => {}
                 Ok(Step::Jump(offset)) => {
                     let target = pc as i64 - 1 + 1 + offset as i64;
@@ -225,6 +236,7 @@ fn exec_one(
     stack: &mut [u8; STACK_SIZE],
     ctx: &[u8; 16],
     insn: &Insn,
+    ingress: u32,
 ) -> Result<Step, Fault> {
     use crate::bpf::{alu_op, class, jmp_op, size};
 
@@ -391,6 +403,11 @@ fn exec_one(
                             // (r1 holds the context *pointer*, not a scalar).
                             let id = u32::from_le_bytes([ctx[0], ctx[1], ctx[2], ctx[3]]);
                             regs[0] = can_id_class(id) as u64;
+                        }
+                        2 => {
+                            // ingress() (C7): the port the frame arrived on.
+                            // Takes no argument and cannot be derived from ctx.
+                            regs[0] = ingress as u64;
                         }
                         1 => {
                             // payload_u64(offset): 8-byte window, zero-padded.

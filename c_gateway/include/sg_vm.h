@@ -79,6 +79,17 @@ uint32_t sg_program_max_path(const sg_program_t *prog);
 int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
                sg_vm_result_t *res);
 
+/* C7: the same interpreter, told which ingress port the frame arrived on.
+ * `ingress` is returned by helper SG_HELPER_INGRESS and is never derived from
+ * frame contents, so it cannot be forged by whoever wrote the bytes.
+ *
+ * sg_vm_exec() is now a sg_vm_exec_from(..., SG_INGRESS_UNBOUND, ...) wrapper,
+ * so the call sites that have no path keep compiling and keep the old meaning:
+ * "this frame has no verified sender identity". A policy that requires
+ * ingress == SG_INGRESS_CHASSIS therefore BLOCKS an unbound frame. */
+int sg_vm_exec_from(const sg_program_t *prog, const sg_can_frame_t *frame,
+                    uint32_t ingress, sg_vm_result_t *res);
+
 /* Tell a would-be helper what an id maps to. Exposed for the test suite and
  * the CLI's simulation mode; the VM calls exactly this function. */
 int sg_can_id_class(uint32_t can_id);

@@ -56,6 +56,8 @@ void sg_posix_bind_gate(sg_gate_t *g);
  * parser is absent, every line is rejected -> counted `dropped` -> never
  * PASSed, which is the fail-safe direction. */
 int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out);
+int sg_parse_frame_line_port(const char *line, size_t len, sg_can_frame_t *out,
+                             uint32_t *port);
 
 __attribute__((weak)) int sg_parse_frame_line(const char *line, size_t len,
                                              sg_can_frame_t *out)
@@ -63,6 +65,19 @@ __attribute__((weak)) int sg_parse_frame_line(const char *line, size_t len,
     (void)line;
     (void)len;
     (void)out;
+    return -1;
+}
+
+__attribute__((weak)) int sg_parse_frame_line_port(const char *line, size_t len,
+                                                  sg_can_frame_t *out,
+                                                  uint32_t *port)
+{
+    (void)line;
+    (void)len;
+    (void)out;
+    if (port != NULL) {
+        *port = SG_INGRESS_UNBOUND;
+    }
     return -1;
 }
 
@@ -148,7 +163,10 @@ static int sg_posix_handle_line(sg_posix_sink *sink, const char *line,
     }
 
     memset(&frame, 0, sizeof frame);
-    if (sg_parse_frame_line(line, end, &frame) != 0) {
+    {
+        uint32_t port = SG_INGRESS_UNBOUND;
+
+    if (sg_parse_frame_line_port(line, end, &frame, &port) != 0) {
         /* Malformed input (including a blank line) is accounted as `dropped`
          * and never evaluated, so it cannot become a PASS. The record still
          * carries the line so the output stream stays 1:1 with the input. */
@@ -163,9 +181,10 @@ static int sg_posix_handle_line(sg_posix_sink *sink, const char *line,
     }
 
     memset(&res, 0, sizeof res);
-    sg_gate_eval(sink->gate, &frame, &res);
+    sg_gate_eval_from(sink->gate, &frame, port, &res);
     sg_posix_emit(sink, &frame, &res);
     return 1;
+    }   /* end port scope */
 }
 
 /* Drain every complete line currently in buf[0..used). Leaves a partial tail

@@ -108,6 +108,12 @@ int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len);
  * The gate's counters and history are updated exactly once per call. */
 void sg_gate_eval(sg_gate_t *g, const sg_can_frame_t *frame, sg_vm_result_t *out);
 
+/* C7: evaluate a frame that arrived on a known ingress port. sg_gate_eval() is
+ * the SG_INGRESS_UNBOUND wrapper, so every existing call site keeps its old
+ * meaning and a policy that requires a real port rejects an unbound frame. */
+void sg_gate_eval_from(sg_gate_t *g, const sg_can_frame_t *frame,
+                       uint32_t ingress, sg_vm_result_t *out);
+
 /* Fail-safe latch. Idempotent: a second call increments stats.panics only if
  * the gate was not already latched. */
 void sg_gate_latch(sg_gate_t *g, uint32_t reason);
@@ -129,6 +135,15 @@ void sg_gate_stats(const sg_gate_t *g, sg_stats_t *out);
 size_t sg_gate_format_telemetry(const sg_gate_t *g, const sg_can_frame_t *frame,
                                 const sg_vm_result_t *res,
                                 char *buf, size_t cap);
+
+/* C7: the same line, plus the ingress port and the payload in hex. Kept as a
+ * separate entry point so every existing golden telemetry vector stays valid
+ * and byte-identical; the resmgr (which is the only thing that knows a port)
+ * calls this one. */
+size_t sg_gate_format_telemetry_from(const sg_gate_t *g,
+                                     const sg_can_frame_t *frame,
+                                     const sg_vm_result_t *res,
+                                     uint32_t ingress, char *buf, size_t cap);
 
 /* Strict frame validation before the VM sees anything (the resmgr must never
  * hand the VM a malformed frame). Returns 1 if acceptable, 0 if it must be

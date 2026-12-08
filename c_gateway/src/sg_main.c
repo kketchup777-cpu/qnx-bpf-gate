@@ -48,6 +48,10 @@ void sg_posix_bind_gate(sg_gate_t *g);
  * documentation prototype here rather than a header edit (sg_sys.h is frozen). */
 int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out);
 
+/* C7: also yields the optional "port" key (absent = SG_INGRESS_UNBOUND). */
+int sg_parse_frame_line_port(const char *line, size_t len, sg_can_frame_t *out,
+                             uint32_t *port);
+
 /* Hard cap on any file we slurp into memory. `SG_MAX_POLICY_BYTES` is 96 KiB and
  * `SG_SEAL_MAX_BYTES` a little more, so a megabyte is four orders of magnitude
  * of slack and still refuses to buffer something absurd. */
@@ -329,7 +333,18 @@ static int sc_hexbytes(sg_scan *s, uint8_t out[SG_CAN_MAX_DLC], size_t *nbytes)
  * CONTRACTS §7: unknown or duplicate keys, non-numeric numbers, a data string
  * that is not exactly dlc hex bytes, or a frame that fails sg_frame_validate().
  * A rejected line must be counted as `dropped` by the caller and never PASSed. */
+/* C7: the same parser, also returning the optional `"port"` key. Frames from
+ * the target's resmgr carry no port in the stream (the node the writer opened is
+ * the port, recorded separately), so this exists for the POSIX sim and the
+ * sabotage pair that proves identical bytes decide differently by port.
+ * Absent port = SG_INGRESS_UNBOUND, which is what a path-less producer has. */
 int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out)
+{
+    return sg_parse_frame_line_port(line, len, out, NULL);
+}
+
+int sg_parse_frame_line_port(const char *line, size_t len, sg_can_frame_t *out,
+                             uint32_t *port)
 {
     sg_scan s;
     uint64_t cid = 0u;
@@ -339,6 +354,7 @@ int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out)
     uint8_t data[SG_CAN_MAX_DLC];
     size_t nbytes = 0u;
     uint64_t seen = 0u; /* bitmask of the five required keys */
+    uint64_t port_v = 0u;
     char key[16];
     size_t keylen = 0u;
 
@@ -361,6 +377,7 @@ int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out)
 #define SG_SEEN_FLAGS 0x04u
 #define SG_SEEN_SEQ 0x08u
 #define SG_SEEN_DATA 0x10u
+#define SG_SEEN_PORT 0x20u
 #define SG_SEEN_ALL                                                           \
     (SG_SEEN_CID | SG_SEEN_DLC | SG_SEEN_FLAGS | SG_SEEN_SEQ | SG_SEEN_DATA)
 
@@ -406,6 +423,12 @@ int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out)
         } else if (strcmp(key, "seq") == 0) {
             bit = SG_SEEN_SEQ;
             if (!sc_uint(&s, 0xFFFFu, &seq)) {
+                return -1;
+            }
+        } else if (strcmp(key, "port") == 0) {
+            /* Optional and NOT part of SG_SEEN_ALL: a target record has none. */
+            bit = SG_SEEN_PORT;
+            if (!sc_uint(&s, 0xFFFFu, &port_v)) {
                 return -1;
             }
         } else if (strcmp(key, "data") == 0) {
@@ -456,6 +479,9 @@ int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out)
         return -1; /* `data` must be exactly dlc bytes */
     }
     memcpy(out->data, data, nbytes);
+    if (port != NULL) {
+        *port = (uint32_t)port_v;
+    }
 
     /* Final authority on frame sanity is the gate's own validator, so the CLI
      * and the target driver cannot disagree about what a legal frame is. */
@@ -470,6 +496,7 @@ int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out)
 #undef SG_SEEN_FLAGS
 #undef SG_SEEN_SEQ
 #undef SG_SEEN_DATA
+#undef SG_SEEN_PORT
 #undef SG_SEEN_ALL
 
 /* ------------------------------------------------------------------------- */
@@ -482,13 +509,17 @@ typedef struct sg_sink {
 } sg_sink;
 
 /* One telemetry line per ingested record. Returns 0 on success. */
-static int sg_sink_line(sg_sink *sink, const sg_gate_t *g,
-                        const sg_can_frame_t *frame, const sg_vm_result_t *res)
+static int sg_sink_line_port(sg_sink *sink, const sg_gate_t *g,
+                             const sg_can_frame_t *frame,
+                             const sg_vm_result_t *res, int port)
 {
     char line[SG_TELEMETRY_JSON_MAX];
     size_t n;
 
-    n = sg_gate_format_telemetry(g, frame, res, line, sizeof line);
+    n = (port < 0)
+            ? sg_gate_format_telemetry(g, frame, res, line, sizeof line)
+            : sg_gate_format_telemetry_from(g, frame, res, (uint32_t)port, line,
+                                            sizeof line);
     if (n == 0u) {
         sink->failed = 1;
         return -1;
@@ -498,6 +529,12 @@ static int sg_sink_line(sg_sink *sink, const sg_gate_t *g,
         return -1;
     }
     return 0;
+}
+
+static int sg_sink_line(sg_sink *sink, const sg_gate_t *g,
+                        const sg_can_frame_t *frame, const sg_vm_result_t *res)
+{
+    return sg_sink_line_port(sink, g, frame, res, -1);
 }
 
 static void sg_sink_open_ok(sg_sink *sink, FILE *f)
@@ -984,13 +1021,28 @@ static void sg_sim_line(sg_gate_t *g, sg_sink *sink, const char *line,
     res.insn_used = 0u;
     res.fault_code = SG_VM_FAULT_NONE;
 
-    if (sg_parse_frame_line(line, len, &frame) != 0) {
-        g->stats.dropped += 1u;
-        (void)sg_sink_line(sink, g, &frame, &res);
-        return;
+    {
+        /* C7: a JSONL line may carry an optional "port". When it does, the
+         * frame is evaluated as arriving on that ingress port and the telemetry
+         * record says so; when it does not, this is the unbound path every
+         * existing fixture and target record uses, and the bytes are unchanged. */
+        uint32_t port = SG_INGRESS_UNBOUND;
+        int      have_port;
+
+        have_port = (sg_parse_frame_line_port(line, len, &frame, &port) == 0);
+        if (!have_port) {
+            g->stats.dropped += 1u;
+            (void)sg_sink_line(sink, g, &frame, &res);
+            return;
+        }
+        if (port == SG_INGRESS_UNBOUND) {
+            sg_gate_eval(g, &frame, &res);
+            (void)sg_sink_line(sink, g, &frame, &res);
+        } else {
+            sg_gate_eval_from(g, &frame, port, &res);
+            (void)sg_sink_line_port(sink, g, &frame, &res, (int)port);
+        }
     }
-    sg_gate_eval(g, &frame, &res);
-    (void)sg_sink_line(sink, g, &frame, &res);
 }
 
 static void sg_print_summary(const sg_gate_t *g, uint64_t frames, int load_rc)

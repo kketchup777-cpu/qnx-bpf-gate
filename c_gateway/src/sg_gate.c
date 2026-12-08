@@ -349,8 +349,8 @@ int sg_frame_validate(const sg_can_frame_t *frame)
     return 1;
 }
 
-void sg_gate_eval(sg_gate_t *g, const sg_can_frame_t *frame,
-                  sg_vm_result_t *out)
+void sg_gate_eval_from(sg_gate_t *g, const sg_can_frame_t *frame,
+                       uint32_t ingress, sg_vm_result_t *out)
 {
     sg_vm_result_t res;
 
@@ -376,7 +376,7 @@ void sg_gate_eval(sg_gate_t *g, const sg_can_frame_t *frame,
         return;
     }
 
-    if (sg_vm_exec(&g->prog, frame, &res) != 0) {
+    if (sg_vm_exec_from(&g->prog, frame, ingress, &res) != 0) {
         /* sg_vm_exec() does not fail today, but a non-verdict would be a hole
          * in the fail-closed contract, so treat it as a fault. */
         sg_gate_blocked_result(&res);
@@ -396,6 +396,14 @@ void sg_gate_eval(sg_gate_t *g, const sg_can_frame_t *frame,
     sg_gate_push_history(g, frame->can_id, &res);
     *out = res;
 }
+
+/* The unbound wrapper: no path means no verified sender identity. */
+void sg_gate_eval(sg_gate_t *g, const sg_can_frame_t *frame,
+                  sg_vm_result_t *out)
+{
+    sg_gate_eval_from(g, frame, SG_INGRESS_UNBOUND, out);
+}
+
 
 /* ------------------------------------------------------------------------- */
 /* Latch                                                                      */
@@ -547,9 +555,14 @@ static void sb_key(sg_sb *b, const char *key, unsigned long long v)
     sb_u64(b, v);
 }
 
-size_t sg_gate_format_telemetry(const sg_gate_t *g, const sg_can_frame_t *frame,
-                                const sg_vm_result_t *res, char *buf,
-                                size_t cap)
+/* Shared body. `ingress` < 0 means "no port known": the C7 keys are omitted
+ * entirely rather than emitted as a fake 0, so an old consumer sees exactly the
+ * bytes it saw before and a new one can tell "unbound" from "port 0 is a real
+ * port" (no real port is 0). */
+static size_t sg_gate_telemetry_body(const sg_gate_t *g,
+                                     const sg_can_frame_t *frame,
+                                     const sg_vm_result_t *res,
+                                     int ingress, char *buf, size_t cap)
 {
     char tmp[SG_TELEMETRY_JSON_MAX];
     sg_sb b;
@@ -586,6 +599,10 @@ size_t sg_gate_format_telemetry(const sg_gate_t *g, const sg_can_frame_t *frame,
     sb_key(&b, "latched", (unsigned long long)(g->latched ? 1u : 0u));
     sb_key(&b, "runs", (unsigned long long)g->stats.runs);
     sb_key(&b, "panics", (unsigned long long)g->stats.panics);
+    if (ingress >= 0) {
+        sb_key(&b, "port", (unsigned long long)(uint32_t)ingress);
+        sb_key(&b, "len", (unsigned long long)frame->dlc);
+    }
     sb_ch(&b, '}');
 
     if (!b.ok || b.n == 0u) {
@@ -596,4 +613,19 @@ size_t sg_gate_format_telemetry(const sg_gate_t *g, const sg_can_frame_t *frame,
     }
     memcpy(buf, tmp, b.n + 1u); /* includes the NUL sb_ch() maintained */
     return b.n;
+}
+
+size_t sg_gate_format_telemetry(const sg_gate_t *g, const sg_can_frame_t *frame,
+                                const sg_vm_result_t *res, char *buf,
+                                size_t cap)
+{
+    return sg_gate_telemetry_body(g, frame, res, -1, buf, cap);
+}
+
+size_t sg_gate_format_telemetry_from(const sg_gate_t *g,
+                                     const sg_can_frame_t *frame,
+                                     const sg_vm_result_t *res,
+                                     uint32_t ingress, char *buf, size_t cap)
+{
+    return sg_gate_telemetry_body(g, frame, res, (int)ingress, buf, cap);
 }

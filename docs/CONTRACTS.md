@@ -152,6 +152,35 @@ Exactly one line per ingested frame, keys in this order, integers only:
 `tamper` counts rejected policy loads (signature/CRC/verifier), `runs` counts
 accepted ones, `panics` counts latch fires, `gen` is `generation`.
 
+## 6a. Sender identity is the path, not the bytes (C7)
+
+There is one gate and three nodes:
+
+| path | accepts | ingress |
+| --- | --- | --- |
+| `/dev/can-gate/in/chassis` | `write()` frames | 1 |
+| `/dev/can-gate/in/infotainment` | `write()` frames | 2 |
+| `/dev/can-gate/ctl` | `devctl()` only | — (writes `EACCES`) |
+
+`ingress` is a property of the node the writer **opened**, recovered from the
+per-node `iofunc_attr_t` behind the default OCB. It is never read from frame
+bytes and never from `ctp->info.pid`, both of which the sender controls or can
+influence. Port `0` means *unbound*: no path, no proven identity. No attached
+node ever reports `0`.
+
+Policies read it with `field=ingress` in a spec, which compiles to helper
+`SG_HELPER_INGRESS` (`call 2`), **not** a context load. It takes no argument and
+deliberately does **not** satisfy the grant rule, because knowing who sent a
+frame is not the same as having inspected it.
+
+`steer_guard.spec` rule 2 is `field=ingress op=ne value=1 action=block`, so
+anything that is not the chassis fails closed, including unbound. The v1 policy
+without that rule is kept as `steer_guard_v1.spec`.
+
+Frame JSONL may carry an optional `"port"` key; absent means unbound. Telemetry
+from the resmgr appends `"port"` and `"len"`; the host-only entry points omit
+them so every pre-C7 golden vector stays byte-identical.
+
 ## 6b. Policy load: verify-then-swap (C6, reverses D1)
 
 `sg_gate_load_policy()` validates a candidate envelope **entirely inside a

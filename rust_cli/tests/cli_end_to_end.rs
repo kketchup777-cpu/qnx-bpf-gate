@@ -287,6 +287,11 @@ fn reference_policies_gate_frames_as_documented() {
         dlc: u8,
         data: [u8; 8],
         want: u32,
+        /// C7: the port these frames arrive on. steer_guard now requires the
+        /// chassis port for 0x120, so this table has to say which port it is
+        /// testing -- otherwise it silently tests the unbound case, where the
+        /// correct answer is BLOCK for every steering frame.
+        ingress: u32,
     }
 
     let mut data_in_range = [0u8; 8];
@@ -300,17 +305,22 @@ fn reference_policies_gate_frames_as_documented() {
     throttle_over[0] = 251;
 
     let cases = [
-        // steer_guard: default pass, four block rules.
-        Case { policy: "steer_guard.spec", label: "steering in range", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_PASS },
-        Case { policy: "steer_guard.spec", label: "steering over torque", can_id: 0x120, dlc: 8, data: over_torque, want: bpf::VERDICT_BLOCK },
-        Case { policy: "steer_guard.spec", label: "steering short dlc", can_id: 0x120, dlc: 4, data: data_in_range, want: bpf::VERDICT_BLOCK },
-        Case { policy: "steer_guard.spec", label: "throttle in range", can_id: 0x130, dlc: 8, data: throttle_ok, want: bpf::VERDICT_PASS },
-        Case { policy: "steer_guard.spec", label: "throttle over range", can_id: 0x130, dlc: 8, data: throttle_over, want: bpf::VERDICT_BLOCK },
-        Case { policy: "steer_guard.spec", label: "unknown id", can_id: 0x7ff, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK },
+        // steer_guard: default pass, five block rules. C7 added the source
+        // identity rule, so a steering frame is only PASSable from the chassis
+        // port -- the ingress field below is what makes that explicit.
+        Case { policy: "steer_guard.spec", label: "steering in range", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_PASS, ingress: bpf::INGRESS_CHASSIS },
+        Case { policy: "steer_guard.spec", label: "steering over torque", can_id: 0x120, dlc: 8, data: over_torque, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_CHASSIS },
+        Case { policy: "steer_guard.spec", label: "steering short dlc", can_id: 0x120, dlc: 4, data: data_in_range, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_CHASSIS },
+        // C7 headline: byte-identical frame, wrong port -> BLOCK.
+        Case { policy: "steer_guard.spec", label: "steering from infotainment", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_INFOTAINMENT },
+        Case { policy: "steer_guard.spec", label: "steering unbound", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_UNBOUND },
+        Case { policy: "steer_guard.spec", label: "throttle in range", can_id: 0x130, dlc: 8, data: throttle_ok, want: bpf::VERDICT_PASS, ingress: bpf::INGRESS_CHASSIS },
+        Case { policy: "steer_guard.spec", label: "throttle over range", can_id: 0x130, dlc: 8, data: throttle_over, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_CHASSIS },
+        Case { policy: "steer_guard.spec", label: "unknown id", can_id: 0x7ff, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_CHASSIS },
         // actuator_lockdown: default block; only telemetry with dlc <= 8 passes.
-        Case { policy: "actuator_lockdown.spec", label: "telemetry passes", can_id: 0x1a0, dlc: 8, data: data_in_range, want: bpf::VERDICT_PASS },
-        Case { policy: "actuator_lockdown.spec", label: "steering locked down", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK },
-        Case { policy: "actuator_lockdown.spec", label: "throttle locked down", can_id: 0x130, dlc: 8, data: throttle_ok, want: bpf::VERDICT_BLOCK },
+        Case { policy: "actuator_lockdown.spec", label: "telemetry passes", can_id: 0x1a0, dlc: 8, data: data_in_range, want: bpf::VERDICT_PASS, ingress: bpf::INGRESS_UNBOUND },
+        Case { policy: "actuator_lockdown.spec", label: "steering locked down", can_id: 0x120, dlc: 8, data: data_in_range, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_CHASSIS },
+        Case { policy: "actuator_lockdown.spec", label: "throttle locked down", can_id: 0x130, dlc: 8, data: throttle_ok, want: bpf::VERDICT_BLOCK, ingress: bpf::INGRESS_CHASSIS },
     ];
 
     let mut by_policy: std::collections::BTreeMap<&str, Loaded> = std::collections::BTreeMap::new();
@@ -337,7 +347,7 @@ fn reference_policies_gate_frames_as_documented() {
             seq: 1,
             data: case.data,
         };
-        let result = loaded.exec(&frame);
+        let result = loaded.exec_from(&frame, case.ingress);
         assert_eq!(result.fault_code, 0, "{} / {}: faulted", case.policy, case.label);
         assert_eq!(
             result.verdict, case.want,

@@ -21,6 +21,7 @@
 //! 11. `SG_VERIFY_ERR_REACH`   unreachable instruction
 //! 12. `SG_VERIFY_ERR_GRANT`   program never reads the frame
 //! 13. `SG_VERIFY_ERR_DEPTH`   call/subprogram depth exhausted
+//! 14. `SG_VERIFY_ERR_FUEL`    longest CFG path exceeds the budget (C8)
 //!
 //! No loops is a consequence of rule 5: every jump is forward, and the last
 //! instruction is an unconditional `EXIT`, so the program terminates.
@@ -52,6 +53,9 @@ pub enum VerifyStatus {
     Shift,
     Grant,
     Depth,
+    /// C8: the longest path through the CFG exceeds the declared budget, so the
+    /// program could not be proven to finish inside it.
+    Fuel,
 }
 
 impl VerifyStatus {
@@ -71,6 +75,7 @@ impl VerifyStatus {
             VerifyStatus::Shift => 11,
             VerifyStatus::Grant => 12,
             VerifyStatus::Depth => 13,
+            VerifyStatus::Fuel => 14,
         }
     }
 
@@ -90,6 +95,7 @@ impl VerifyStatus {
             VerifyStatus::DivZero => "SG_VERIFY_ERR_DIVZERO",
             VerifyStatus::Shift => "SG_VERIFY_ERR_SHIFT",
             VerifyStatus::Grant => "SG_VERIFY_ERR_GRANT",
+            VerifyStatus::Fuel => "SG_VERIFY_ERR_FUEL",
             VerifyStatus::Depth => "SG_VERIFY_ERR_DEPTH",
         }
     }
@@ -300,14 +306,18 @@ pub fn verify_insns(insns: &[Insn], budget: u32) -> Result<VerifyReport, VerifyE
             class::JMP | class::JMP32 => match insn.op_bits() {
                 jmp_op::EXIT => {}
                 jmp_op::CALL => {
+                    // 2 = SG_HELPER_INGRESS (C7). It takes no argument and
+                    // needs no context pointer, but it is a registered helper
+                    // and it counts toward the grant rule like any CALL.
                     if insn.imm != crate::bpf::ID_CLASS_UNKNOWN as i32
                         && insn.imm != 1
+                        && insn.imm != crate::bpf::HELPER_INGRESS as i32
                     {
                         return Err(fail(
                             VerifyStatus::Helper,
                             i,
                             format!(
-                                "helper id {} is not registered (0 = unknown_id, 1 = payload_u64)",
+                                "helper id {} is not registered (0 = unknown_id, 1 = payload_u64, 2 = ingress)",
                                 insn.imm
                             ),
                         ));
@@ -412,6 +422,54 @@ pub fn verify_insns(insns: &[Insn], budget: u32) -> Result<VerifyReport, VerifyE
                 insns.len()
             ),
         ));
+    }
+
+    // Rule 14 (C8): the budget must cover the LONGEST PATH, not just the
+    // instruction count. Backward jumps are already refused, so the CFG is a
+    // DAG; one descending pass solves it. This mirrors sg_program_verify() in
+    // c_gateway/src/sg_vm.c exactly, so `compile` and `sgate` agree on what is
+    // admissible -- otherwise a policy could compile here and be refused on the
+    // target.
+    {
+        let n = insns.len();
+        let mut maxpath = vec![0u32; n];
+        for i in (0..n).rev() {
+            let insn = &insns[i];
+            let mut best = 0u32;
+            let is_jmp = insn.class() == class::JMP || insn.class() == class::JMP32;
+            let is_exit = is_jmp && insn.op_bits() == jmp_op::EXIT;
+
+            if !is_exit {
+                if is_jmp && insn.op_bits() == jmp_op::JA {
+                    let t = i as i64 + 1 + insn.offset as i64;
+                    if t >= 0 && (t as usize) < n {
+                        best = maxpath[t as usize];
+                    }
+                } else {
+                    if i + 1 < n {
+                        best = maxpath[i + 1];
+                    }
+                    if is_jmp {
+                        let t = i as i64 + 1 + insn.offset as i64;
+                        if t >= 0 && (t as usize) < n && maxpath[t as usize] > best {
+                            best = maxpath[t as usize];
+                        }
+                    }
+                }
+            }
+            maxpath[i] = 1 + best;
+        }
+        let longest = maxpath.iter().copied().max().unwrap_or(0);
+        if longest > budget {
+            return Err(fail(
+                VerifyStatus::Fuel,
+                0,
+                format!(
+                    "longest path {} exceeds budget {}; the program cannot be proven to finish inside its own budget",
+                    longest, budget
+                ),
+            ));
+        }
     }
 
     stack_slots.sort_unstable();
@@ -716,7 +774,8 @@ mod tests {
 
     #[test]
     fn rejects_unregistered_helper() {
-        let p = program(vec![Insn::call(2), Insn::mov64_imm(0, 0), Insn::exit()]);
+        // 3 is above the highest registered helper (2 = ingress, C7).
+        let p = program(vec![Insn::call(3), Insn::mov64_imm(0, 0), Insn::exit()]);
         assert_eq!(verify(&p).unwrap_err().status, VerifyStatus::Helper);
     }
 

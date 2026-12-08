@@ -842,6 +842,9 @@ def _gate_fixtures(h: Harness) -> Optional[dict]:
         fh.write(
             "name gate_steer\nbudget 2048\ndefault pass\n"
             "rule torque id=0x120 field=u16@0 op=gt value=2000 action=block\n"
+            # C7: the source-identity rule, so the spoof pair is decided by the
+            # same shape the shipped steer_guard.spec uses.
+            "rule chassis_only id=0x120 field=ingress op=ne value=1 action=block\n"
             "rule steer_dlc id=0x120 field=dlc op=ne value=8 action=block\n"
             "rule unk id=* field=none op=eq value=0 action=block\n"
             "rule thr id=0x130 field=u8@0 op=gt value=250 action=block\n"
@@ -872,9 +875,25 @@ def _gate_fixtures(h: Harness) -> Optional[dict]:
                 "--frames", frames_path, "--summary"]
         return h.run(argv + (extra or []), timeout=180.0)
 
+    # C7 control policy: one rule that can never fire (u8 > 255), so every frame
+    # passes. Running the SAME input through it proves the spoof pair's result
+    # comes from the policy, not from the port plumbing.
+    ctl_spec = os.path.join(h.tmp, "c7control.spec")
+    with open(ctl_spec, "w", encoding="utf-8") as fh:
+        fh.write("name c7_control\nbudget 2048\ndefault pass\n"
+                 "rule never id=0x7FF field=u8@0 op=gt value=255 action=block\n")
+    control = os.path.join(material, "c7control.sealed")
+    rc, _, err = h.run([h.cli, "compile", "--spec", ctl_spec,
+                        "--key", priv, "--out", control])
+    if rc != 0:
+        h.record("gate-fixtures", "gate", False,
+                 f"c7 control compile failed rc={rc}: {err.strip()[:140]}")
+        return None
+
     return {
         "material": material,
         "priv": priv, "pub": pub, "sealed": sealed, "lockdown": lockdown,
+        "control_sealed": control,
         "sim": sim,
     }
 
@@ -896,14 +915,24 @@ def _write_jsonl(path: str, lines: list[str]) -> None:
 
 
 def _legit_frame(seq: int) -> str:
-    """Raw steering torque 1800 (< 2000 limit), full 8-byte payload."""
-    return ('{"cid":288,"dlc":8,"flags":0,"seq":%d,'
+    """Raw steering torque 1800 (< 2000 limit), full 8-byte payload.
+
+    Carries port 1 (chassis) because C7 added the source-identity rule: an
+    unbound steering frame is now correctly BLOCKed, so a case that means
+    "legitimate chassis traffic" has to say so, or it would be testing the
+    unbound path by accident.
+    """
+    return ('{"cid":288,"dlc":8,"flags":0,"seq":%d,"port":1,'
             '"data":"0807000000000000"}' % seq)
 
 
 def _spoof_frame(seq: int) -> str:
-    """Raw steering torque 6000 (> 2000 limit): the classic injection attack."""
-    return ('{"cid":288,"dlc":8,"flags":0,"seq":%d,'
+    """Raw steering torque 6000 (> 2000 limit): the classic injection attack.
+
+    Sent from the chassis port too, so it is blocked by the TORQUE rule rather
+    than incidentally by the ingress rule -- the case is about the value check.
+    """
+    return ('{"cid":288,"dlc":8,"flags":0,"seq":%d,"port":1,'
             '"data":"7017000000000000"}' % seq)
 
 
@@ -1088,6 +1117,64 @@ def register_gate_cases(h: Harness) -> None:
         return harness.record("gate-hostile-jsonl-never-crashes", "gate", good,
                               f"rc={rc} frames={s.get('frames')} "
                               f"decided={decided} dropped={s.get('dropped')}")
+
+    # --- C7: identical bytes, different ingress port ----------------------
+    # The headline Impact/Innovation claim. Two frames with byte-for-byte
+    # identical contents must be decided differently when they arrive on
+    # different paths, and the CONTROL proves the difference comes from the
+    # policy rather than from the plumbing: the same input under a rule that
+    # never fires passes from both ports.
+    @case("spoof-same-bytes-other-port")
+    def _(harness: Harness, fx: dict) -> bool:
+        body = {"cid": 288, "dlc": 8, "flags": 0, "seq": 1,
+                "data": "1000060000000000"}
+        path = os.path.join(fx["material"], "c7ports.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            for port in (1, 2):
+                fh.write(json.dumps({**body, "port": port}) + "\n")
+
+        def run(sealed_key: str) -> list:
+            argv = [harness.sgate, "sim", "--sealed", fx[sealed_key],
+                    "--pub", fx["pub"], "--frames", path]
+            rc, out, err = harness.run(argv)
+            if rc != 0:
+                return []
+            return [json.loads(l) for l in out.splitlines() if l.startswith("{")]
+
+        steered = run("sealed")
+        control = run("control_sealed")
+        problems = []
+        if len(steered) != 2:
+            problems.append(f"wanted 2 records from the steer_guard run, got "
+                            f"{len(steered)}")
+        else:
+            (a, b) = steered
+            if a.get("port") != 1 or b.get("port") != 2:
+                problems.append(f"telemetry lost the port: {a.get('port')}/"
+                                f"{b.get('port')}")
+            if a.get("verdict") != VERDICT_PASS:
+                problems.append(f"chassis frame did not PASS (verdict="
+                                f"{a.get('verdict')}, rule={a.get('rule')})")
+            if b.get("verdict") != VERDICT_BLOCK:
+                problems.append(f"infotainment frame was not BLOCKed (verdict="
+                                f"{b.get('verdict')})")
+            if a.get("verdict") == b.get("verdict"):
+                problems.append("both ports decided identically, so the test "
+                                "proves nothing")
+        if len(control) != 2:
+            problems.append(f"control run produced {len(control)} records")
+        else:
+            if any(r.get("verdict") != VERDICT_PASS for r in control):
+                problems.append("control (allow-all) blocked a frame, so the "
+                                "difference is not attributable to the policy")
+        if problems:
+            return harness.record("spoof-same-bytes-other-port", "gate", False,
+                                  "; ".join(problems))
+        return harness.record("spoof-same-bytes-other-port", "gate", True,
+                              f"port1={steered[0]['verdict']} "
+                              f"rule={steered[0]['rule']} "
+                              f"port2={steered[1]['verdict']} "
+                              f"rule={steered[1]['rule']} control=pass/pass")
 
     # --- C6/D1: a rejected load keeps the PREVIOUS policy deciding ---------
     # Both directions are asserted, so "block everything" cannot pass: after a

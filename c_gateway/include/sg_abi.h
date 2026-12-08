@@ -113,7 +113,18 @@ extern "C" {
  * like uBPF's external helper dispatch. Anything else fails the verifier. */
 #define SG_HELPER_UNKNOWN_ID 0u   /* (can_id)  -> SG_VERDICT_*                */
 #define SG_HELPER_PAYLOAD_U64 1u  /* (offset)  -> 8 payload bytes             */
-#define SG_HELPER_COUNT 2u
+#define SG_HELPER_INGRESS 2u     /* ()         -> ingress port (C7)          */
+#define SG_HELPER_COUNT 3u
+
+/* Ingress ports (integration plan C7). The identity of a sender is the PATH its
+ * frames arrive on, not anything inside the frame, so a compromised producer
+ * cannot forge it by writing different bytes. Port 0 means "unbound": a
+ * call site that has no path (the POSIX sim, unit tests) reports 0, which no
+ * real port ever is, so a policy that checks for chassis (1) fails closed on an
+ * unbound sender rather than passing it. */
+#define SG_INGRESS_UNBOUND 0u
+#define SG_INGRESS_CHASSIS 1u
+#define SG_INGRESS_INFOTAINMENT 2u
 
 #define SG_BPF_REG_COUNT 11u
 #define SG_BPF_REG_FP 10u

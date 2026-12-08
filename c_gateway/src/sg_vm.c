@@ -932,8 +932,10 @@ uint32_t sg_program_max_path(const sg_program_t *prog)
 /* Stage 3: interpretation                                                    */
 /* ------------------------------------------------------------------------- */
 
-int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
-               sg_vm_result_t *res)
+/* C7 keeps one interpreter: the port is a parameter, not a second code path.
+ * (The wrapper is appended after the definition, see below.) */
+int sg_vm_exec_from(const sg_program_t *prog, const sg_can_frame_t *frame,
+                    uint32_t ingress, sg_vm_result_t *res)
 {
     uint64_t reg[SG_BPF_REG_COUNT];
     uint8_t stack_bytes[SG_BPF_STACK_SIZE];
@@ -1243,6 +1245,14 @@ int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
                 if (hid == (uint32_t)SG_HELPER_UNKNOWN_ID) {
                     reg[0] = sg_helper_id_class(reg[SG_VM_REG_CTX], ctx_addr,
                                                 ctx_bytes);
+                } else if (hid == (uint32_t)SG_HELPER_INGRESS) {
+                    /* C7: the port comes from the call site's dispatch table,
+                     * never from the frame, so identical bytes written to two
+                     * paths are distinguishable and the producer cannot forge
+                     * it. Takes no argument and deliberately does not satisfy
+                     * the grant rule: reading ingress says who sent the frame,
+                     * not that the frame was inspected. */
+                    reg[0] = (uint64_t)(uint32_t)ingress;
                 } else if (hid == (uint32_t)SG_HELPER_PAYLOAD_U64) {
                     reg[0] = sg_helper_payload_u64(reg[SG_VM_REG_CTX], ctx_bytes,
                                                    &hfault);
@@ -1333,6 +1343,15 @@ int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
     res->fault_code = fault;
     return 0;
 }
+
+/* The unbound wrapper: a call site with no path (POSIX sim, unit tests) reports
+ * SG_INGRESS_UNBOUND, which a policy requiring a concrete port will reject. */
+int sg_vm_exec(const sg_program_t *prog, const sg_can_frame_t *frame,
+               sg_vm_result_t *res)
+{
+    return sg_vm_exec_from(prog, frame, SG_INGRESS_UNBOUND, res);
+}
+
 
 /* ------------------------------------------------------------------------- */
 /* CAN id classification                                                      */

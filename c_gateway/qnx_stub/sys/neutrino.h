@@ -35,13 +35,18 @@
 /* QNX lets a resource manager override the OCB/handle types it wants the
  * library to hand back (that is how a driver extends the OCB).
  * Doc: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.getting_started/topic/s1_msg_combining_resmgr_w_pulses.html
- * The default in
- * <sys/resmgr.h> is `void`, which is what we rely on here: the gate keeps no
- * extra per-OCB fields inside the OCB itself (see SG_QNX_MAX_CONNS in
- * src/sg_gate_qnx.c for why). Keep the #ifndef guards: if the SDP already
- * defined them, its definition wins. */
+ * The real <sys/iofunc.h> defines RESMGR_OCB_T to `struct _iofunc_ocb` when the
+ * driver has not set IOFUNC_OCB_T, and <sys/resmgr.h> falls back to `void` only
+ * if nothing defined it first. The gate keeps no extra per-OCB fields, so it
+ * wants the LIBRARY OCB -- the one whose ->attr tells io_write() which node it
+ * was called on (C7). The stub previously forced `void`, which is why the host
+ * build could not read ocb->attr even though the target build can. Keep the
+ * #ifndef guard: if the SDP already defined it, its definition wins. */
+#ifndef IOFUNC_OCB_T
+#  define IOFUNC_OCB_T struct _iofunc_ocb
+#endif
 #ifndef RESMGR_OCB_T
-#  define RESMGR_OCB_T void
+#  define RESMGR_OCB_T IOFUNC_OCB_T
 #endif
 #ifndef RESMGR_HANDLE_T
 #  define RESMGR_HANDLE_T void

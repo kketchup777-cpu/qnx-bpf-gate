@@ -170,15 +170,50 @@ static const char *sg_device_path = SG_DEVICE_PATH;
 #define SG_NODE_CTL          SG_DEVICE_PATH "/ctl"
 #define SG_NODE_CHASSIS      SG_DEVICE_PATH "/in/chassis"
 #define SG_NODE_INFOTAINMENT  SG_DEVICE_PATH "/in/infotainment"
-#define SG_INGRESS_CHASSIS   1u
-#define SG_INGRESS_INFOTAINMENT 2u
+/* Ingress ports live in sg_abi.h (C7) so the VM, the gate and the policy all
+ * agree on the numbering. */
 static FILE       *sg_telemetry;     /* rt->log_path, or stderr           */
 
 static dispatch_t             *sg_dpp;
 static dispatch_context_t     *sg_ctp;   /* single-threaded loop (C2) */
 static resmgr_connect_funcs_t  sg_connect_funcs;
 static resmgr_io_funcs_t       sg_io_funcs;
-static iofunc_attr_t           sg_attr;
+static iofunc_attr_t           sg_attr;      /* ctl: devctl only           */
+
+/* C7: one attribute per ingress node, so io_write() can recover WHICH path a
+ * frame arrived on. The port is stored in the attribute's inode number, which is
+ * ours to define for a device node and survives the trip through the default
+ * iofunc OCB (the OCB points at its attr, and we never resize it). Deriving the
+ * port from `ctp->info.pid` or from frame bytes would both be forgeable; the
+ * attribute cannot be chosen by the writer, it is the path it opened. */
+static iofunc_attr_t           sg_attr_in[2];
+#define SG_ATTR_INODE_CHASSIS      ((ino_t)SG_INGRESS_CHASSIS)
+#define SG_ATTR_INODE_INFOTAINMENT ((ino_t)SG_INGRESS_INFOTAINMENT)
+
+/* Map an OCB back to the ingress port it was opened on. Returns
+ * SG_INGRESS_UNBOUND for the ctl node (which rejects write) and for any OCB we
+ * did not create, so an unknown path can never be treated as chassis. */
+static uint32_t sg_qnx_ocb_ingress(const RESMGR_OCB_T *ocb)
+{
+    const iofunc_ocb_t  *o = (const iofunc_ocb_t *)(const void *)ocb;
+    const iofunc_attr_t *a;
+
+    /* RESMGR_OCB_T is `void` when <sys/resmgr.h> was pulled in before the driver
+     * declared IOFUNC_OCB_T, and `struct _iofunc_ocb` otherwise. Casting through
+     * the concrete `iofunc_ocb_t` typedef is correct in both cases and keeps the
+     * OCB extension removed (C1). */
+    if (o == NULL || o->attr == NULL) {
+        return SG_INGRESS_UNBOUND;
+    }
+    a = o->attr;
+    if (a == &sg_attr_in[0]) {
+        return SG_INGRESS_CHASSIS;
+    }
+    if (a == &sg_attr_in[1]) {
+        return SG_INGRESS_INFOTAINMENT;
+    }
+    return SG_INGRESS_UNBOUND;
+}
 static iofunc_mount_t          sg_mount;
 static resmgr_attr_t           sg_resmgr_attr;
 
@@ -376,7 +411,10 @@ static int sg_qnx_io_write(resmgr_context_t *ctp, io_write_t *msg,
     {
         return ENODEV;
     }
-    (void)ocb;   /* default iofunc OCB; policy loads are devctl-only (C2) */
+    /* C7: the writer's identity is the path it opened, recovered from the
+     * default iofunc OCB's attribute. Policy loads are devctl-only (C2), so the
+     * OCB carries no policy state. */
+    uint32_t   port = sg_qnx_ocb_ingress(ocb);
 
     /* ---- path B: frame stream -------------------------------------------- */
     if ((nbytes == 0u) || ((nbytes % frame_sz) != 0u))
@@ -427,9 +465,9 @@ static int sg_qnx_io_write(resmgr_context_t *ctp, io_write_t *msg,
                 continue;
             }
 
-            sg_gate_eval(g, &frame, &res);
-            line_len = sg_gate_format_telemetry(g, &frame, &res, line,
-                                                sizeof(line));
+            sg_gate_eval_from(g, &frame, port, &res);
+            line_len = sg_gate_format_telemetry_from(g, &frame, &res, port,
+                                                     line, sizeof(line));
             if (line_len > 0u)
             {
                 sg_qnx_telemetry_line(line, line_len);
@@ -846,6 +884,29 @@ static void sg_qnx_setup_attr(void)
                      NULL /* info: no client-derived adjustment */);
     sg_attr.mount = &sg_mount;
     sg_attr.nbytes = 0ull; /* control device: no seekable content */
+
+    /* C7 ingress nodes. Same ownership and mode as ctl, but each carries its
+     * own identity, and that identity is the port. inode numbers are ours to
+     * assign on a device node, and sg_qnx_ocb_ingress() compares attribute
+     * POINTERS rather than trusting the number, so a stale ino cannot spoof a
+     * port. Both are non-seekable stream nodes: nbytes stays 0 so a write is
+     * never mistaken for a seekable-file append. */
+    {
+        size_t k;
+
+        for (k = 0u; k < 2u; k++)
+        {
+            (void)memset(&sg_attr_in[k], 0, sizeof(sg_attr_in[k]));
+            iofunc_attr_init(&sg_attr_in[k],
+                             (mode_t)(S_IFCHR | S_IRUSR | S_IWUSR
+                                      | S_IRGRP | S_IWGRP),
+                             NULL, NULL);
+            sg_attr_in[k].mount = &sg_mount;
+            sg_attr_in[k].nbytes = 0ull;
+            sg_attr_in[k].inode = (k == 0u) ? SG_ATTR_INODE_CHASSIS
+                                            : SG_ATTR_INODE_INFOTAINMENT;
+        }
+    }
 }
 
 /* Release everything sg_qnx_run() built, innermost first. Idempotent. */
@@ -949,10 +1010,15 @@ int sg_qnx_run(const sg_runtime_t *rt)
      * All three share one attribute and one set of handler tables: single-threaded
      * dispatch means there is no per-node locking to get wrong. */
     {
-        static const struct { const char *path; uint32_t port; } sg_nodes[] = {
-            { SG_NODE_CTL, 0u },
-            { SG_NODE_CHASSIS, SG_INGRESS_CHASSIS },
-            { SG_NODE_INFOTAINMENT, SG_INGRESS_INFOTAINMENT }
+        /* Each ingress node gets its OWN attribute (see sg_qnx_ocb_ingress):
+         * that is what makes the sender identity unforgeable. */
+        static const struct {
+            const char    *path;
+            iofunc_attr_t *attr;
+        } sg_nodes[] = {
+            { SG_NODE_CTL,          &sg_attr },
+            { SG_NODE_CHASSIS,      &sg_attr_in[0] },
+            { SG_NODE_INFOTAINMENT, &sg_attr_in[1] }
         };
         size_t ni;
 
@@ -960,7 +1026,7 @@ int sg_qnx_run(const sg_runtime_t *rt)
         {
             int id = resmgr_attach(sg_dpp, &sg_resmgr_attr, sg_nodes[ni].path,
                                    _FTYPE_ANY, 0u, &sg_connect_funcs,
-                                   &sg_io_funcs, &sg_attr);
+                                   &sg_io_funcs, sg_nodes[ni].attr);
 
             if (id == -1)
             {
