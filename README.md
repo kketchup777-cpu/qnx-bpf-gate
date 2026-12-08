@@ -1,6 +1,6 @@
 # Sealed-SDV — a hot-swappable CAN safety gate for QNX 8.0
 
-**`qnx-bpf-gate`** · QNX Global Hackathon 2026 · Automotive & Mobility · **[Watch the 2:42 demo video →](https://youtu.be/GkQ0rxIIC-Q)**
+**`qnx-bpf-gate`** · QNX Global Hackathon 2026 · Automotive & Mobility · **[Watch the 2:46 demo video →](https://youtu.be/j-Z9BQFdZQ8)**
 
 An in-range steering command can still be unsafe: did it come from the chassis
 or the infotainment unit? Sealed-SDV takes the sender's ingress from the QNX

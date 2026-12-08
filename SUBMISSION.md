@@ -34,7 +34,7 @@ The tutorial's `cg-ctl` stages and commits unsigned `.cgb` bundles; it is not th
 ## Video
 
 ```
-https://youtu.be/GkQ0rxIIC-Q
+https://youtu.be/j-Z9BQFdZQ8
 ```
 
 ## Try it out
