@@ -55,8 +55,21 @@ typedef struct sg_vm_result {
 int sg_program_load(const uint8_t *blob, size_t len, sg_program_t *out);
 
 /* Stage 2: static verification. Returns enum sg_verify_status.
- * Must be called after a successful sg_program_load() on the same handle. */
+ * Must be called after a successful sg_program_load() on the same handle.
+ *
+ * Integration plan C8 (fuel bound): the verifier also computes the LONGEST
+ * execution path through the control-flow graph and refuses the program when
+ * that exceeds `budget`. Backward jumps are already rejected, so the CFG is a
+ * DAG and the longest path is a sound upper bound on instructions executed --
+ * i.e. an admitted program provably cannot exhaust its budget at run time. A
+ * helper CALL counts as one instruction, like any other. The runtime budget
+ * check stays as defence in depth against a handle that skipped verification. */
 int sg_program_verify(const sg_program_t *prog);
+
+/* Longest path length found by the last successful sg_program_verify(), in
+ * instructions, or 0 when the verifier has not run on this handle. Exposed so
+ * the compiler/CLI can print "max path N of budget B" (C8 acceptance). */
+uint32_t sg_program_max_path(const sg_program_t *prog);
 
 /* Stage 3: execute against one CAN frame.
  * `res` must be non-NULL. Always returns 0 (execution cannot abort the

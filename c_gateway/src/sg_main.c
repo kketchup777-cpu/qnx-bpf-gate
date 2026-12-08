@@ -1002,7 +1002,7 @@ static void sg_print_summary(const sg_gate_t *g, uint64_t frames, int load_rc)
     printf("SUMMARY {\"frames\":%llu,\"accepted\":%llu,\"blocked\":%llu,"
            "\"dropped\":%llu,\"faults\":%llu,\"tamper\":%llu,\"runs\":%llu,"
            "\"panics\":%llu,\"latched\":%llu,\"policy\":%llu,\"gen\":%llu,"
-           "\"load_rc\":%d}\n",
+           "\"maxpath\":%u,\"budget\":%u,\"load_rc\":%d}\n",
            (unsigned long long)frames,
            (unsigned long long)g->stats.accepted,
            (unsigned long long)g->stats.blocked,
@@ -1013,7 +1013,9 @@ static void sg_print_summary(const sg_gate_t *g, uint64_t frames, int load_rc)
            (unsigned long long)g->stats.panics,
            (unsigned long long)(g->latched ? 1u : 0u),
            (unsigned long long)info.policy_hash,
-           (unsigned long long)info.generation, load_rc);
+           (unsigned long long)info.generation,
+           (unsigned)sg_program_max_path(&g->prog),
+           (unsigned)info.budget, load_rc);
 }
 
 static int sg_cmd_sim(int argc, char **argv)

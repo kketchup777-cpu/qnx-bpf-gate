@@ -59,6 +59,7 @@ VERIFY = {
     "ok": 0, "opcode": 1, "reg": 2, "target": 3, "backward": 4,
     "noexit": 5, "reach": 6, "stack": 7, "helper": 8,
     "write_ctx": 9, "divzero": 10, "shift": 11, "grant": 12, "depth": 13,
+    "fuel": 14,                       # C8: longest CFG path exceeds the budget
 }
 # SG_VM_FAULT_*
 FAULT = {
@@ -622,12 +623,40 @@ def register_cases(h: Harness) -> None:
                               rejected_at_load=True)
 
     # ---- layer: runtime --------------------------------------------------
+    # C8 acceptance pair: the bound must be EXACT at the boundary, not merely
+    # conservative, or the pair proves nothing. steer_torque_policy() has 8
+    # instructions but two joining branches, so the longest path is
+    #   0 ldx, 1 jgt, 2 ldx, 3 jgt, 4 mov, 5 exit   = 6   (or the 6/7 arm)
+    # and the shorter arm 0,1,6,7 is 4. Budget 6 must therefore be ADMITTED and
+    # budget 5 REFUSED. If the verifier counted instructions (8) instead of the
+    # path, the at-cap case would fail; if it were sloppy it would admit 5.
+    @h.case("verifier-fuel-at-cap", "verifier")
+    def _(h: Harness):
+        blob = steer_torque_policy(budget=6).build()
+        return h.expect_probe("verifier-fuel-at-cap", blob,
+                              load="ok", verify="ok",
+                              verdict=VERDICT_PASS, fault="none")
+
+    @h.case("verifier-fuel-one-below", "verifier")
+    def _(h: Harness):
+        blob = steer_torque_policy(budget=5).build()
+        return h.expect_probe("verifier-fuel-one-below", blob,
+                              load="ok", verify="fuel", verdict=-1, fault=None)
+
     @h.case("runtime-budget-exhaustion", "runtime")
     def _(h: Harness):
+        # C8 moved this from a RUNTIME fault to a VERIFY-TIME proof. The point of
+        # the case is unchanged -- a policy that cannot fit its own budget must
+        # never decide a frame -- but the gate now refuses it up front (FUEL)
+        # instead of loading it and faulting at run time, which is strictly
+        # safer: an admitted program provably cannot exhaust its budget.
         blob = steer_torque_policy(budget=2).build()
+        # verify="fuel" is the proof; verdict=-1 is the consequence we want,
+        # namely that the VM never ran, so no frame was decided by a program
+        # that could not be proven to finish.
         return h.expect_probe("runtime-budget-exhaustion", blob,
-                              load="ok", verify="ok",
-                              verdict=VERDICT_FAULT, fault="budget")
+                              load="ok", verify="fuel",
+                              verdict=-1, fault=None)
 
     @h.case("runtime-divide-by-zero-at-exec", "runtime")
     def _(h: Harness):

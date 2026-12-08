@@ -175,6 +175,7 @@ rm -rf "$E2E" "$WORK"
 mkdir -p "$E2E" "$WORK"
 
 if [ -x "$CLI" ]; then
+  sed 's/^budget 2048/budget 4/' dbc/policies/steer_guard.spec > "$WORK/tight.spec"
   check_that "e2e:keygen" \
     "'$CLI' keygen --private $E2E/dev.priv --public $E2E/dev.pub"
   check_that "e2e:compile-steer-guard" \
@@ -194,6 +195,14 @@ if [ -x "$CLI" ]; then
        > $E2E/sim.out 2>&1"
   check_that "e2e:sim-summary-present" "grep -q '^SUMMARY ' $E2E/sim.out"
   check_that "e2e:telemetry-not-empty" "test -s $E2E/telemetry.jsonl"
+  # C8: the verifier proves the longest path fits the budget, and the summary
+  # reports it, so an operator can see the margin rather than trust a claim.
+  check_that "e2e:sim-reports-fuel-bound" \
+    "grep -q '\"maxpath\":' $E2E/sim.out && grep -q '\"budget\":' $E2E/sim.out"
+  check_that "e2e:fuel-bound-within-budget" \
+    "awk -F'[\":,]' '/^SUMMARY /{for(i=1;i<=NF;i++){if(\$i==\"maxpath\")m=\$(i+2);if(\$i==\"budget\")b=\$(i+2)}}END{exit !(m>0 && b>0 && m<=b)}' $E2E/sim.out"
+  check_that "e2e:fuel-bound-rejects-tight-budget" \
+    "'$CLI' compile --spec $WORK/tight.spec --key $E2E/dev.priv --out $WORK/tight.sealed 2>&1 | grep -q 'cannot cover'"
   check_that "e2e:view-report" \
     "'$CLI' view --telemetry $E2E/telemetry.jsonl --once --json $E2E/report.json"
   check_that "e2e:report-has-counts" \

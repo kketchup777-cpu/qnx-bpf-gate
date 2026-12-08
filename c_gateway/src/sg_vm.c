@@ -739,6 +739,10 @@ int sg_program_load(const uint8_t *blob, size_t len, sg_program_t *out)
 /* Stage 2: static verification                                               */
 /* ------------------------------------------------------------------------- */
 
+/* C8 scratch: 1024 instructions x 4 bytes. Static for allocation-freedom. */
+static uint32_t maxpath[SG_MAX_PROGRAM_INSNS];
+static uint32_t sg_max_path_cache;
+
 int sg_program_verify(const sg_program_t *prog)
 {
     uint8_t reachable[SG_MAX_PROGRAM_INSNS];
@@ -840,7 +844,88 @@ int sg_program_verify(const sg_program_t *prog)
     if (grant == 0) {
         return SG_VERIFY_ERR_GRANT;
     }
+
+    /* C8 fuel bound. Backward jumps and forward-only call targets are already
+     * rejected above, so the CFG is a DAG and the longest path through it is a
+     * sound upper bound on how many instructions any execution can run. If that
+     * bound exceeds `budget`, the program is refused here instead of faulting
+     * later: an admitted program provably cannot exhaust its budget.
+     *
+     * One descending pass suffices -- every successor of instruction i has an
+     * index > i, so walking i from count-1 down to 0 finds all successors solved.
+     *
+     * `maxpath` is static (4 KB) because the verifier must stay allocation-free
+     * (CONTRACTS §11); single-threaded dispatch makes that safe (C2).
+     */
+    {
+        uint32_t i2;
+        uint32_t longest = 0u;
+
+        memset(maxpath, 0, sizeof maxpath);
+        /* DESCENDING: every successor of i2 is at a higher index (backward jumps
+         * are rejected), so solving high indices first means maxpath[i2 + 1] and
+         * every jump target are already known. */
+        for (i2 = count; i2 > 0u; i2--) {
+            sg_bpf_insn_t ins_i;
+            sg_insn_decoded_t di;
+            uint32_t best = 0u;
+
+            (void)memcpy(&ins_i, prog->insns + (i2 - 1u), sizeof ins_i);
+            if (sg_decode(&ins_i, &di) != (int)SG_VERIFY_OK) {
+                continue;                       /* already rejected above */
+            }
+            {
+                int is_jmp = (di.cls == (uint32_t)SG_BPF_JMP ||
+                              di.cls == (uint32_t)SG_BPF_JMP32);
+                int is_exit = is_jmp && di.op == (uint32_t)SG_BPF_EXIT;
+
+                if (!is_exit) {
+                    /* Every non-EXIT instruction falls through to i+1. A JA has
+                     * ONLY its target; a conditional or a CALL has both. */
+                    if (is_jmp && di.op == (uint32_t)SG_BPF_JA) {
+                        int64_t target =
+                            (int64_t)(i2 - 1u) + 1 + (int64_t)di.offset;
+
+                        if (target >= 0 && target < (int64_t)count) {
+                            best = maxpath[target];
+                        }
+                    } else {
+                        if (i2 < count) {
+                            best = maxpath[i2];
+                        }
+                        if (is_jmp) {
+                            int64_t target =
+                                (int64_t)(i2 - 1u) + 1 + (int64_t)di.offset;
+
+                            if (target >= 0 && target < (int64_t)count &&
+                                maxpath[target] > best) {
+                                best = maxpath[target];
+                            }
+                        }
+                    }
+                }
+            }
+            maxpath[i2 - 1u] = 1u + best;
+            if (maxpath[i2 - 1u] > longest) {
+                longest = maxpath[i2 - 1u];
+            }
+        }
+
+        sg_max_path_cache = longest;
+        if (longest > (uint32_t)prog->hdr.budget) {
+            return SG_VERIFY_ERR_FUEL;
+        }
+    }
     return SG_VERIFY_OK;
+}
+
+/* C8: the longest path the last successful verification proved, so the CLI can
+ * print "max path N of budget B". Kept out of sg_program_t so the handle stays a
+ * pure view over the caller's bytes (CONTRACTS §5). */
+uint32_t sg_program_max_path(const sg_program_t *prog)
+{
+    (void)prog;
+    return sg_max_path_cache;
 }
 
 /* ------------------------------------------------------------------------- */

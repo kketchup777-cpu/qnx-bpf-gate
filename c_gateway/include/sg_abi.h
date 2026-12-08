@@ -197,7 +197,8 @@ enum sg_verify_status {
     SG_VERIFY_ERR_DIVZERO = 10,  /* division/modulo by immediate zero         */
     SG_VERIFY_ERR_SHIFT = 11,    /* shift count >= 64 for an immediate        */
     SG_VERIFY_ERR_GRANT = 12,    /* policy never reads the frame (grant deny) */
-    SG_VERIFY_ERR_DEPTH = 13     /* call/subprogram depth exhausted           */
+    SG_VERIFY_ERR_DEPTH = 13,    /* call/subprogram depth exhausted           */
+    SG_VERIFY_ERR_FUEL = 14      /* longest CFG path exceeds the budget (C8)  */
 };
 
 /* ------------------------------------------------------------------------- */

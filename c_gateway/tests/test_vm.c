@@ -522,6 +522,69 @@ static void test_verify_canonical(void)
     CHECK_EQ_INT(sg_program_verify(&prog), SG_VERIFY_OK);
 }
 
+/* C8: the verifier proves the longest path fits the budget, so an admitted
+ * program cannot exhaust it at run time. Both sides are tested: a chain that is
+ * genuinely too long is refused with its own reason, and the reported max path
+ * is the real bound rather than an approximation. */
+static void test_verify_fuel_bound(void)
+{
+    sg_bpf_insn_t ins[64];
+    blob_t bl;
+    sg_program_t prog;
+    unsigned i;
+    uint32_t bound;
+
+    /* A straight-line chain of 40 ALU ops + EXIT is a path of 41. With a budget
+     * of 64 it must be admitted, and the reported bound must be 41. */
+    /* r1 arrives holding the frame context; reading a ctx byte is what makes
+     * the verifier consider the frame actually inspected (the grant check). */
+    ins[0] = LOAD_CTX(SG_BPF_W, 2u, 0);
+    ins[1] = ALU_K(0xb0u, 3u, SG_VERDICT_BLOCK);  /* MOV64 imm -> r3 */
+    for (i = 2u; i < 40u; i++) {
+        ins[i] = ALU_K(0x00u, 3u, 1);              /* ADD64 imm to r3 */
+    }
+    ins[40] = EXIT_I();
+    CHECK_EQ_INT(blob_build_rules(&bl, ins, 41u, 64ul, 1ul, 0u, 0u), 1);
+    CHECK_EQ_INT(verify_of(&bl, &prog), SG_VERIFY_OK);
+    bound = sg_program_max_path(&prog);
+    CHECK_EQ_INT(bound, 41u);
+    CHECK(bound <= 64u);
+
+    /* The same program with a budget smaller than its longest path is refused,
+     * with FUEL rather than a generic corruption code. */
+    CHECK_EQ_INT(blob_build_rules(&bl, ins, 41u, 20ul, 1ul, 0u, 0u), 1);
+    CHECK_EQ_INT(verify_of(&bl, NULL), SG_VERIFY_ERR_FUEL);
+
+    /* Cross-check the bound against the canonical torque guard, whose longest
+     * path is documented above the builder: 0 LDX, 1 JGT, then either {2,3} or
+     * {4,5} -- four instructions, out of six total. The bound must report the
+     * PATH length (4), not the program size (6): that is the whole point of
+     * measuring the CFG rather than counting instructions. */
+    {
+        blob_t guard;
+        sg_program_t gp;
+
+        torque_guard_image(&guard);
+        memset(&gp, 0, sizeof gp);
+        CHECK_EQ_INT(sg_program_load(guard.b, guard.n, &gp), (int)SG_LOAD_OK);
+        CHECK_EQ_INT(sg_program_verify(&gp), SG_VERIFY_OK);
+        CHECK_EQ_INT(sg_program_max_path(&gp), 4u);
+        CHECK_EQ_INT(gp.hdr.budget, 2048u);
+        CHECK(sg_program_max_path(&gp) < (uint32_t)gp.hdr.insn_count);
+    }
+
+    /* Verification is refused when the bound exceeds the budget, and the reason
+     * is FUEL -- not the generic verifier/budget code. 'bound' from above is the
+     * proof the two are consistent: this exact program fits at 64 and not at 20. */
+    CHECK(bound > 20u);
+    CHECK_EQ_INT(blob_build_rules(&bl, ins, 41u, 19ul, 1ul, 0u, 0u), 1);
+    CHECK_EQ_INT(verify_of(&bl, NULL), SG_VERIFY_ERR_FUEL);
+    CHECK_EQ_INT(blob_build_rules(&bl, ins, 41u, 41ul, 1ul, 0u, 0u), 1);
+    CHECK_EQ_INT(verify_of(&bl, NULL), SG_VERIFY_OK);   /* exactly fits */
+    CHECK_EQ_INT(blob_build_rules(&bl, ins, 41u, 40ul, 1ul, 0u, 0u), 1);
+    CHECK_EQ_INT(verify_of(&bl, NULL), SG_VERIFY_ERR_FUEL);  /* one short */
+}
+
 static void test_verify_rejections(void)
 {
     sg_bpf_insn_t ins[6];
@@ -1119,6 +1182,7 @@ int main(int argc, char **argv)
     test_load_accepts_canonical();
     test_load_rejections();
     test_verify_canonical();
+    test_verify_fuel_bound();
     test_verify_rejections();
     test_exec_torque_guard();
     test_exec_budget();
