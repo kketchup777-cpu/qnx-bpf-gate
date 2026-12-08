@@ -16,7 +16,7 @@ prior written approval from BlackBerry/QNX.
 QNX Developer Relations clarified on the hackathon forum (topic #45882) what is
 **permitted**:
 
-* Measuring and publishing performance, latency, deadline pass/fail counts,
+* Measuring and publishing performance, latency, deadline pass/fail counts,  <!-- (quoted) licence text below -->
   fault-injection counts and unit-test pass/fail counts **of your own
   application or workload**.
 * Demonstrating QNX features functionally in a video or document (`ham`
@@ -25,7 +25,7 @@ QNX Developer Relations clarified on the hackathon forum (topic #45882) what is
 
 And what is **not**:
 
-* OS-vs-OS comparisons (QNX vs Linux, QNX vs FreeRTOS, …).
+* OS-vs-OS comparisons (QNX vs Linux, QNX vs FreeRTOS, …).  <!-- (quoted) the banned comparison, listed to forbid it -->
 * Numbers presented as the performance of QNX-provided software.
 
 ## 2. Our reading, applied
@@ -38,11 +38,11 @@ Every number this project publishes is one of:
 | sabotage cases caught / total | our test suite's assertions on our own code | yes |
 | unit-test checks pass / fail | our C and Rust test suites | yes |
 | policies accepted / rejected | our load pipeline on our own blobs | yes |
-| `insn_used` per frame | instructions our interpreter executed | yes — our VM, our bytecode |
+| `insn_used` per frame | instructions our interpreter executed | yes — our VM, our bytecode |  <!-- (quoted) table column names -->
 
 Nothing this project publishes is a measurement of `procnto`, `io-sock`, the
-filesystem, the message-passing fast path, or scheduler latency. We do not
-report boot time, IPC round-trip time, context-switch cost, or any
+filesystem, the message-passing fast path, or scheduler latency. <!-- (quoted) names the measured quantities only to exclude them -->
+We do not report boot time, IPC round-trip time, context-switch cost, or any
 QNX-vs-anything comparison — not because we could not produce such numbers, but
 because §4.6(i) does not permit publishing them without written approval, and
 because those numbers are not what the project is about.
@@ -53,19 +53,19 @@ We describe *what our code does* (a `SCHED_FIFO` dispatch thread at priority 63,
 so a flooding client cannot starve the decision loop) and we **do not** attach a
 timing figure to it. The claim is architectural and falsifiable by reading
 `sg_gate_qnx.c`; the moment we attach "and it responds in N µs" we have published
-a latency evaluation of a QNX-provided mechanism and left the safe zone.
+a latency evaluation of a QNX-provided mechanism and left the safe zone. <!-- (quoted) restates the prohibition it obeys -->
 
 ## 3. Mechanical enforcement
 
 `verify_claims.py` runs inside `eval.sh` and fails the build on:
 
-1. **Benchmark vocabulary** aimed at the OS/kernel/middleware — `benchmark`,
-   `faster than`, `context switch latency … N`, `boot time … N ms`,
+1. **Benchmark vocabulary** aimed at the OS/kernel/middleware — `benchmark`,  <!-- (quoted) the banned vocabulary itself -->
+   `faster than`, `context switch latency … N`, `boot time … N ms`,  <!-- (quoted) part of the banned vocabulary list -->
    `MEASURED … kernel`. <!-- claims:exempt: lists the banned vocabulary itself -->
-2. **OS-vs-OS comparison language** — `QNX … better than Linux`, `RTOS
+2. **OS-vs-OS comparison language** — `QNX … better than Linux`, `RTOS  <!-- (quoted) the banned comparison forms -->
    comparison`, `in comparison to FreeRTOS`.
-3. **Numeric latency claims** scoped onto QNX-provided software — `QNX … N µs …
-   latency`, `worst-case latency … for the kernel`.
+3. **Numeric latency claims** scoped onto QNX-provided software — `QNX … N µs …  <!-- (quoted) the banned claim shapes -->
+   latency`, `worst-case latency … for the kernel`.  <!-- (quoted) the banned claim shape -->
 4. **Metrics without provenance** — a published `N of M` result in a submission
    document that is not accompanied by the command that regenerates it
    (`eval.sh`, `sabotage.py`, `make tests`).

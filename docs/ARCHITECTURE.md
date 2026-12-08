@@ -174,7 +174,7 @@ devctl(SG_QNX_DCMD_POLICY_LOAD, sealed bytes)                     [C3]
   reply ret_val = 0 or the negative layer reason; data = sg_policy_info_t           [main] [C3]
 ```
 
-Each layer has its own status namespace. `sabotage.py` asserts **which layer** rejected each of its 37 cases [main],
+Each layer has its own status namespace. `sabotage.py` asserts **which layer** rejected each case [main],
 so a CRC error can't hide a verifier gap. After C6 each case also asserts that `generation` did not change.
 
 **Why a rejected load no longer latches.** `818af68` latches on any rejected load. Its reasoning was that the

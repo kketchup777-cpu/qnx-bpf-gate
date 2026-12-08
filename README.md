@@ -19,21 +19,31 @@ leaves the gate **closed**, never open.
                                 └─ fail-safe latch on any rejection
 ```
 
-**Current status, stated up front:** the full gateway logic, the Rust host
-toolchain, and the 37-case adversarial suite run and pass **natively on macOS
-today**. The QNX-specific paths (`resmgr_attach`, `devctl`, `SCHED_FIFO`, `ham`,
-`secpol`) are written, syntax-checked, and **not yet executed on a QNX 8.0
-target** — no SDP is installed and Docker is stopped on this host. See
-[Evidence of QNX Use](#evidence-of-qnx-use) for exactly what is pending and
-the commands that will close it.
+**Current status, stated up front:** the gateway runs on real QNX 8.0.
+`can-gate` cross-compiles with the licensed SDP to `aarch64le` and has been
+executed on a QEMU QNX 8.0 target: it attaches all three nodes, takes a signed
+policy over `devctl`, decides frames, latches, restarts from the last known good
+policy, and reports per-frame telemetry. Verified on target:
+
+- identical bytes decide differently by ingress path (chassis PASS / infotainment
+  BLOCK, plus an allow-all control proving the difference is the policy);
+- a rejected policy load leaves the running policy in force;
+- a restart re-verifies the stored policy and comes up latched, and a corrupt one
+  is refused;
+- 232 of 400 generated frames accepted, 56 blocked, identical to the host run.
+
+Still pending, and not claimed: an end-to-end `ham` restart driven by `ham`, and
+the `secpol` DENY path (both need the policy compiled into the IFS — see
+[Evidence of QNX Use](#evidence-of-qnx-use)). Every published number is a
+functional pass/fail count of our own gateway. See `docs/COMPLIANCE.md`
 
 ---
 
-## Quick start (macOS or Linux, ~60 seconds)
+## Quick start (macOS or Linux)
 
 ```bash
 git clone <repo> && cd qnx-bpf-gate
-./eval.sh                     # clean build + unit suites + e2e + 37 sabotage cases
+./eval.sh                     # clean build + unit suites + e2e + every sabotage case
 ```
 
 Individually:
@@ -101,7 +111,7 @@ dbc/                    synthetic DBC + two reference policy specs
 secpol/                 QNX security policy + install instructions
 docs/                   ARCHITECTURE, CONTRACTS, COMPLIANCE, AI_DISCLOSURE
 eval.sh                 the frozen verification gate
-sabotage.py             37 adversarial fault-injection cases
+sabotage.py             adversarial fault-injection cases (every layer)
 verify_claims.py        §4.6(i) language + metric-provenance gate
 qnx_build.sh            SDP 8.0 cross-build (skips cleanly without Docker)
 ```
@@ -111,7 +121,7 @@ qnx_build.sh            SDP 8.0 cross-build (skips cleanly without Docker)
 ```bash
 ./eval.sh            # everything; exits 0 only when every check passes
 ./eval.sh --quick    # skip the 5000-frame flood and million-byte hashes
-python3 sabotage.py --list               # the 37 cases and their layers
+python3 sabotage.py --list               # every case and its layer
 python3 sabotage.py --only verifier      # one layer
 python3 verify_claims.py --repo .        # compliance + provenance gate
 ```
@@ -129,40 +139,44 @@ and its actual verification status.
 
 | Claim | File / function | Status |
 |---|---|---|
-| QNX resource manager at `/dev/can-gate` | `c_gateway/src/sg_gate_qnx.c` · `sg_qnx_run`, `resmgr_attach` | **pending target verification** |
-| CAN frame ingestion via `io_write` | same · `gate_io_write` | **pending target verification** |
-| Hot-swap policy load via `devctl` | same · `gate_io_devctl`, `SG_DCMD_CANGATE_POLICY_LOAD` | **pending target verification** |
-| `SCHED_FIFO` dispatch priority | same · `SchedSet(0, SG_SCHED_PRIO, SCHED_FIFO, NULL)` | **pending target verification** |
-| `ham` restart supervision | same · `sg_qnx_ham_attach` | **pending target verification** |
-| `secpol` confinement | `secpol/gate.pol` | **pending target verification** |
+| QNX resource manager: three nodes at `/dev/can-gate{,/in/chassis,/in/infotainment}` | `c_gateway/src/sg_gate_qnx.c` · `sg_qnx_run`, `resmgr_attach` | **verified on target** (QEMU QNX 8.0 aarch64le) |
+| CAN frame ingestion via `io_write` | same · `sg_qnx_io_write` | **verified on target** |
+| Hot-swap policy load via `devctl` | same · `sg_qnx_io_devctl`, `SG_DCMD_CANGATE_POLICY_LOAD` | **verified on target** |
+| Single-threaded `SCHED_FIFO` dispatch at priority 63 | same · `SchedSet`, `dispatch_block`/`dispatch_handler` | **verified on target** |
+| Sender identity from the path, not the bytes | same · `sg_qnx_ocb_ingress`; `field=ingress` | **verified on target**: identical bytes PASS rule 0 from chassis, BLOCK rule 2 from infotainment |
+| Verify-then-swap: a rejected load keeps the running policy | `sg_gate_load_policy` (C6) | **verified on target**: rejected load, generation unchanged, traffic still decided by the old policy |
+| Fuel bound proven, not faulted on | `sg_program_verify` (C8) | **verified on host + target** (unit + sabotage pair; `maxpath` in telemetry) |
+| Restart re-verifies the last known good policy and comes up latched | `sg_gate_boot_from_lkg` (C9) | **verified on target**: `panic_reason=7`, epoch 1→2, CLEAR resumes; corrupt LKG refused |
+| Out-of-process `ham` restart arming | `c_gateway/src/sg_ham_arm.c` | **arming verified on target**; end-to-end restart is T4 |
+| `secpol` five-permission class enforced | `sg_gate_qnx.c` `SG_PERM_*` + `secpol/gate.pol` | **binding verified on target**; DENY path needs the policy in the IFS (T4) |
 | eBPF interpreter, verifier, loader | `c_gateway/src/sg_vm.c` | **verified on host** (unit + sabotage suites) |
 | Ed25519 / SHA-256 policy provenance | `c_gateway/src/sg_ed25519.c`, `sg_sign.c` | **verified on host** (RFC 8032 + FIPS vectors) |
 | Fail-safe latch, counter integrity | `c_gateway/src/sg_gate.c` | **verified on host** (sabotage gate cases) |
-| Hot-swap changes enforcement without restart | `sg_gate_load_policy` | **verified on host** (`gate-policy-hot-swap`) |
 
-Exact remaining target steps (`docs/COMPLIANCE.md` §5):
+Target logs live outside the repository at `projects/qnx/target-logs/`; the SDP
+image, the generated IFS, the signed binaries and the SSH key are never
+committed (`.gitignore` covers all four).
+
+Reproduce the target run:
 
 ```bash
-# 0. prerequisites (see secpol/README.md §2.0 for the verified detail)
-#    - Docker Desktop running with linux/amd64 emulation
-#      (confirmed here: `docker run --rm --platform linux/amd64 alpine:3.20 uname -m`
-#       prints x86_64 on an aarch64 engine)
-#    - docker login gitlab.com   (the SDP image is credentialed; anonymous pull = 403)
-#    - QNX SDP 8.0 installed into the container via QNX Software Center so that
-#      /opt/qnx800/qnxsdp-env.sh exists  (manual + licensed; never faked)
+# 1. cross-compile (needs the licensed qnx-sdp:8.0 image; SKIPs cleanly without it)
+./qnx_build.sh                          # BUILD OK: staging/bin/can-gate (aarch64le, QNX 8.0)
 
-# 1. cross-compile for QNX 8.0 aarch64le
-./qnx_build.sh              # prints SKIPPED + the exact missing step, exit 0
+# 2. build and boot a QEMU aarch64le image, then copy the binaries in
+mkqnximage --type=qemu --arch=aarch64le --hostname=default --ssh-ident=<key>
+qemu-system-aarch64 -machine virt,gic-version=2 -cpu cortex-a57 -smp 2 -m 1024M \
+    -kernel output/ifs.bin -display none -serial file:/tmp/qnx-serial.log \
+    -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
+    -device virtio-net-device,netdev=net0
 
-# 2. boot a QEMU aarch64le image and install the binary
-mkqnximage --type=qemu --arch=aarch64le
-qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 1G -nographic \
-    -kernel output/ifs.bin
-
-# 3. verify on target
-pidin | grep can-gate          # process is attached
-ls -l /dev/can-gate            # resource manager is live
-kill -9 $(pidof can-gate)      # ham restarts it, and it comes up latched
+# 3. functional check on the target (all SSH commands host-timeout wrapped:
+#    a REPLY-blocked client cannot be killed until the server replies)
+sgctl load /tmp/gate/steer_guard.sealed    # LOADED, generation=1
+sgctl clear                                # CLEARED
+sgsend chassis      /tmp/gate/identical.jsonl   # -> telemetry port=1 verdict=0 rule=0
+sgsend infotainment /tmp/gate/identical.jsonl   # -> telemetry port=2 verdict=1 rule=2
+sgctl stats                                # accepted=1 blocked=1
 ```
 
 ## Compliance
@@ -171,7 +185,8 @@ QNX Everywhere licence §4.6(i) forbids publishing performance or functional
 evaluations of QNX-provided software. Every number this project publishes is a
 functional count of **our own gateway and our own test suite** — frames blocked,
 attack cases caught, unit checks passed. There are no OS-vs-OS comparisons, no
-kernel latency figures, and no boot-time numbers. `verify_claims.py` enforces
+kernel latency figures, and no boot-time numbers. <!-- (quoted) names the excluded quantities -->
+`verify_claims.py` enforces
 this mechanically and fails `eval.sh` if such language appears.
 Details: `docs/COMPLIANCE.md`.
 

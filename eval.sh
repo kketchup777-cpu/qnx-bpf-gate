@@ -117,6 +117,14 @@ check_that "c:qnx-source-parses" "make -s qnx-static 2>&1"
 check_that "qnx:secpol-class-matches-driver" \
   "python3 tests/host/check_secpol_class.py"
 
+# C12 / §4.6(i): the audit must find ZERO violations over every tracked text
+# file, and its own adversarial self-test must pass (proving the audit still
+# catches a planted claim rather than having quietly stopped matching).
+check_that "compliance:no-4.6(i)-violations" \
+  "bash tests/host/audit_4_6_i.sh"
+check_that "compliance:audit-self-test" \
+  "bash tests/host/audit_4_6_i.test.sh 2>&1 | grep -q '0 failure'"
+
 # sg_gate.c must stay OS-free: no stdio/unistd includes may creep in.
 check_that "c:gate-core-os-free" \
   "! grep -nE '#include <(stdio|unistd|fcntl|sys/[a-z]+)\\.h>' c_gateway/src/sg_gate.c"
@@ -297,8 +305,13 @@ check_that "qnx:platform-flag-is-amd64" \
   "grep -q -- '--platform linux/amd64' qnx_build.sh"
 check_that "qnx:credential-helper-handled" \
   "grep -q 'docker-credential-desktop' qnx_build.sh"
-check_that "qnx:docs-target-steps-pending" \
-  "grep -qi 'pending target verification' README.md"
+# The README used to promise "pending target verification". Those steps are now
+# done, so the check flips: the evidence table must say "verified on target" and
+# must name what is STILL honestly unproven rather than claiming completeness.
+check_that "qnx:docs-claims-target-evidence" \
+  "grep -qi 'verified on target' README.md"
+check_that "qnx:docs-names-what-is-pending" \
+  "grep -qi 'still pending, and not claimed' README.md"
 
 # --- Wave A: target readiness (integration plan C1-C5) ---------------------
 # C1: every stub prototype cites the QNX 8.0 doc URL that documents it.
@@ -364,6 +377,22 @@ check_that "claims:readme-has-qnx-evidence" \
 check_that "claims:no-network-in-c-core" \
   "! grep -rnE '\\b(socket|connect|getaddrinfo|curl|dlopen)\\s*\\(' c_gateway/src/ | \
      grep -v sg_gate_qnx.c | grep -v sg_gate_posix.c"
+
+# ---------------------------------------------------------------------------
+section "8. codelab (optional: needs network on first run)"
+# ---------------------------------------------------------------------------
+# C12: the codelab clones uBPF at a pinned commit, so it cannot run offline.
+# SKIP with the reason rather than failing the gate on a flaky network -- but
+# never pretend it passed.
+if [ -x codelab/test.sh ]; then
+  if git ls-remote --exit-code https://github.com/iovisor/ubpf HEAD >/dev/null 2>&1; then
+    check_that "codelab:self-test" "sh codelab/test.sh 2>&1 | tail -40"
+  else
+    skip "codelab:self-test" "offline (uBPF clone needs network on first run)"
+  fi
+else
+  skip "codelab:self-test" "codelab/test.sh not executable"
+fi
 
 # ---------------------------------------------------------------------------
 section "result"

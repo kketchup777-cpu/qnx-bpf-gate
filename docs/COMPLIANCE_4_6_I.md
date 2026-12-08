@@ -74,7 +74,7 @@ Why stricter than the rulings require:
 
 | # | Metric or statement | Class | Basis | Allowed phrasing (template) |
 |---|---|---|---|---|
-| 1 | Sabotage suite and `eval.sh` results | G | Sara S (own test suite, own fault injection) | "37 of 37 planted faults rejected at the expected layer (our test suite, on the host, commit `abc1234`)"; for target runs add "QNX 8.0 aarch64le in QEMU" |
+| 1 | Sabotage suite and `eval.sh` results | G | Sara S (own test suite, own fault injection) | "[n] of [n] planted faults rejected at the expected layer (our test suite, on the host, commit `abc1234`)"; for target runs add "QNX 8.0 aarch64le in QEMU" |
 | 2 | Frames passed / blocked / dropped per port and rule by our gate | G | own software | "infotainment: 30 received, 10 passed, 20 blocked (rule 1)" |
 | 3 | Policy load outcomes | G | own software | "tampered policy rejected at layer 0 (signature); previous policy still active, generation 2" |
 | 4 | Our VM's instruction counts (`insn`, budget, max path) | G | a count of our interpreter's steps, not time | "longest path 9 of budget 2048 instructions" |
