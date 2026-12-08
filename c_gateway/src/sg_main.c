@@ -4,7 +4,7 @@
  *   sgate selftest
  *   sgate sim   --sealed <f> --pub <f> --frames <jsonl> [--telemetry <jsonl>]
  *               [--repeat <n>] [--summary]
- *   sgate serve --sealed <f> --pub <f> --device <fifo> [--telemetry <jsonl>]
+ *   sgate serve --sealed <f> --pub <f> --device <fifo> [--lkg <f>] [--telemetry <jsonl>]
  *               [--polls <n>]
  *   sgate probe --blob <f> [--frame <json-line>] [--budget <n>]
  *
@@ -37,6 +37,7 @@
  * sg_sys.h is frozen and sg_posix_run() only takes the runtime config, so the
  * gate travels through this extra exported setter instead of a header edit. */
 void sg_posix_bind_gate(sg_gate_t *g);
+void sg_posix_lkg_io(sg_lkg_io_t *io, const char *lkg_path);
 #endif
 
 #define SG_EXIT_OK 0
@@ -79,7 +80,7 @@ static void sg_cli_usage(void)
           "  sgate selftest\n"
           "  sgate sim   --sealed <f> --pub <f> --frames <jsonl>"
           " [--telemetry <jsonl>] [--repeat <n>] [--summary]\n"
-          "  sgate serve --sealed <f> --pub <f> --device <fifo>"
+          "  sgate serve --sealed <f> --pub <f> --device <fifo> [--lkg <f>]"
           " [--telemetry <jsonl>] [--polls <n>]\n"
           "  sgate probe --blob <f> [--frame <json-line>] [--budget <n>]\n"
           "\n"
@@ -1201,6 +1202,9 @@ static int sg_cmd_serve(int argc, char **argv)
     sg_runtime_t rt;
     const char *sealed = NULL;
     const char *pub = NULL;
+#if !defined(__QNX__)
+    const char *lkg = NULL;
+#endif
     unsigned long polls = 0ul;
     int have_polls = 0;
 #if !defined(__QNX__)
@@ -1226,6 +1230,15 @@ static int sg_cmd_serve(int argc, char **argv)
             rt.device_path = argv[++i];
         } else if (strcmp(a, "--telemetry") == 0) {
             rt.log_path = argv[++i];
+        } else if (strcmp(a, "--lkg") == 0) {
+#if !defined(__QNX__)
+            lkg = argv[++i];
+#else
+            /* On the target the QNX driver owns the LKG path (/dev/shmem), and it
+             * is not configurable at run time: a writable LKG location would be a
+             * way to point the restart at attacker-chosen bytes. */
+            (void)argv[++i];
+#endif
         } else if (strcmp(a, "--polls") == 0) {
             if (sg_parse_uint(argv[++i], &polls) != 0 ||
                 polls > 0x7FFFFFFFul) {
@@ -1266,10 +1279,38 @@ static int sg_cmd_serve(int argc, char **argv)
     /* Host driver path: nothing else loads a policy for us, so the sealed file
      * handed to `serve` is the one this process runs. A rejection latches and
      * leaves program_valid == 0, which is why starting anyway still blocks. */
-    load_rc = sg_load_sealed(&sg_gate_instance, sealed);
-    if (load_rc != 0) {
-        fprintf(stderr, "sgate serve: sealed policy rejected (rc=%d)\n",
-                load_rc);
+    /* C9: --lkg opts into the restart path. With it, this process behaves like
+     * the target: the LKG is re-verified on every start and the gate comes up
+     * LATCHED with SG_PANIC_RESTART, and every accepted load mirrors itself to
+     * that file. Without it, nothing about the host path changes. */
+    if (lkg != NULL) {
+        sg_lkg_io_t io;
+        int restored;
+
+        /* The platform owns the files; the gate core owns the decision. */
+        sg_posix_lkg_io(&io, lkg);
+        restored = sg_gate_boot_from_lkg(&sg_gate_instance, &io);
+
+        if (restored == 1) {
+            sg_gate_latch(&sg_gate_instance, (uint32_t)SG_PANIC_RESTART);
+            fprintf(stderr,
+                    "sgate serve: restarted on the last known good policy "
+                    "(generation=%u program_valid=%d); latched SG_PANIC_RESTART\n",
+                    (unsigned)sg_gate_instance.generation,
+                    sg_gate_instance.program_valid);
+        } else {
+            load_rc = sg_load_sealed(&sg_gate_instance, sealed);
+            if (load_rc != 0) {
+                fprintf(stderr, "sgate serve: sealed policy rejected (rc=%d)\n",
+                        load_rc);
+            }
+        }
+    } else {
+        load_rc = sg_load_sealed(&sg_gate_instance, sealed);
+        if (load_rc != 0) {
+            fprintf(stderr, "sgate serve: sealed policy rejected (rc=%d)\n",
+                    load_rc);
+        }
     }
     sg_posix_bind_gate(&sg_gate_instance);
     return sg_posix_run(&rt) == 0 ? SG_EXIT_OK : SG_EXIT_IO;

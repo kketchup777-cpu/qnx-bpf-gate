@@ -48,19 +48,95 @@ static sg_gate_t *sg_posix_gate;
 /* Exported so the CLI can hand its already-initialised gate to sg_posix_run(),
  * whose frozen prototype in sg_sys.h takes only the runtime config. Declared
  * in sg_main.c with this prototype. */
-void sg_posix_bind_gate(sg_gate_t *g);
+/* ------------------------------------------------------------------------- */
+/* C9: the LKG filesystem, which is exactly what the gate core must not do     */
+/* ------------------------------------------------------------------------- */
 
-/* Frame JSONL parser owned by sg_main.c (CONTRACTS §7). Bound weakly so that
- * this object also links into test binaries that deliberately do not pull in
- * sg_main.o (the Makefile's test_% rule links HOST_OBJS only). When the real
- * parser is absent, every line is rejected -> counted `dropped` -> never
- * PASSed, which is the fail-safe direction. */
+#define SG_POSIX_LKG_PATH_MAX 512
+
+static int sg_lkg_path(char *out, size_t cap, const char *lkg,
+                       const char *suffix)
+{
+    size_t a = strlen(lkg);
+    size_t b = strlen(suffix);
+
+    if (a + b + 1u > cap) {
+        return -1;
+    }
+    memcpy(out, lkg, a);
+    memcpy(out + a, suffix, b);
+    out[a + b] = '\0';
+    return 0;
+}
+
+static int sg_posix_lkg_read_epoch(void *ctx)
+{
+    const char *lkg = (const char *)ctx;
+    char  path[SG_POSIX_LKG_PATH_MAX];
+    FILE *f;
+    int   v = 0;
+
+    if (sg_lkg_path(path, sizeof path, lkg, ".epoch") != 0) {
+        return -1;
+    }
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        return 0;   /* no epoch: first boot */
+    }
+    if (fscanf(f, "%d", &v) != 1) {
+        v = 0;
+    }
+    (void)fclose(f);
+    return (v < 0) ? 0 : v;
+}
+
+static int sg_posix_lkg_write_epoch(void *ctx, int value)
+{
+    const char *lkg = (const char *)ctx;
+    char  path[SG_POSIX_LKG_PATH_MAX];
+    FILE *f;
+
+    if (sg_lkg_path(path, sizeof path, lkg, ".epoch") != 0) {
+        return -1;
+    }
+    f = fopen(path, "wb");
+    if (f == NULL) {
+        return -1;
+    }
+    if (fprintf(f, "%d\n", value) < 0) {
+        (void)fclose(f);
+        return -1;
+    }
+    return (fclose(f) == 0) ? 0 : -1;
+}
+
+static int sg_posix_lkg_read_bytes(void *ctx, uint8_t *buf, size_t cap,
+                                   size_t *out_len)
+{
+    const char *lkg = (const char *)ctx;
+    FILE  *f;
+    size_t n;
+
+    f = fopen(lkg, "rb");
+    if (f == NULL) {
+        return -1;   /* absent: no image, which the core treats as "no LKG" */
+    }
+    n = fread(buf, 1u, cap, f);
+    (void)fclose(f);
+    *out_len = n;
+    return (n > 0u) ? 0 : -1;
+}
+
+/* Frame JSONL parser owned by sg_main.c (CONTRACTS §7). Bound weakly so this
+ * object also links into test binaries that deliberately do not pull in
+ * sg_main.o. When the real parser is absent every line is rejected -> counted
+ * `dropped` -> never PASSed, which is the fail-safe direction. */
 int sg_parse_frame_line(const char *line, size_t len, sg_can_frame_t *out);
 int sg_parse_frame_line_port(const char *line, size_t len, sg_can_frame_t *out,
                              uint32_t *port);
 
 __attribute__((weak)) int sg_parse_frame_line(const char *line, size_t len,
-                                             sg_can_frame_t *out)
+                                              sg_can_frame_t *out)
 {
     (void)line;
     (void)len;
@@ -69,8 +145,8 @@ __attribute__((weak)) int sg_parse_frame_line(const char *line, size_t len,
 }
 
 __attribute__((weak)) int sg_parse_frame_line_port(const char *line, size_t len,
-                                                  sg_can_frame_t *out,
-                                                  uint32_t *port)
+                                                   sg_can_frame_t *out,
+                                                   uint32_t *port)
 {
     (void)line;
     (void)len;
@@ -80,6 +156,23 @@ __attribute__((weak)) int sg_parse_frame_line_port(const char *line, size_t len,
     }
     return -1;
 }
+
+void sg_posix_lkg_io(sg_lkg_io_t *io, const char *lkg_path);
+
+void sg_posix_lkg_io(sg_lkg_io_t *io, const char *lkg_path)
+{
+    /* ctx is const to the callbacks, which only read it, so the cast is safe and
+     * the void* in the header stays const-free for the QNX side. */
+    union { const char *c; void *v; } u;
+
+    u.c = lkg_path;
+    io->ctx = u.v;
+    io->read_epoch = sg_posix_lkg_read_epoch;
+    io->write_epoch = sg_posix_lkg_write_epoch;
+    io->read_bytes = sg_posix_lkg_read_bytes;
+}
+
+void sg_posix_bind_gate(sg_gate_t *g);
 
 void sg_posix_bind_gate(sg_gate_t *g)
 {

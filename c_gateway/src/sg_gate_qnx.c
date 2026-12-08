@@ -138,6 +138,8 @@ static void sg_qnx_ham_armed_externally(void);
  * device node would only add ambiguity. */
 #  define SG_INITIAL_POLICY "/etc/sealed-sdv/active.sealed"
 
+
+
 /* Bytes of QNX message framing (io_devctl_t / io_write_t headers) the
  * top-level message buffer must carry in addition to the payload. */
 #  define SG_QNX_MSG_OVERHEAD 256u
@@ -345,6 +347,137 @@ static void sg_qnx_ham_armed_externally(void)
                   "can-gate: HAM arming is out of process; run "
                   "`sg-ham-arm %ld \"<full restart command>\"`\n",
                   (long)getpid());
+}
+
+/* ------------------------------------------------------------------------- */
+/* C9: the LKG filesystem                                                    */
+/* ------------------------------------------------------------------------- */
+/* Last known good policy. /dev/shmem is a tmpfs, so it survives a restart of the
+ * process (and HAM's restart action) but not a node reboot -- which is the right
+ * scope: within one boot, an operator's approved policy should outlive a crash;
+ * across a reboot, the firmware's boot policy should win. */
+#  define SG_LKG_POLICY "/dev/shmem/sealed-sdv.lkg"
+/* The gate core is OS-free (eval check c:gate-core-os-free), so the three file
+ * operations live here and the boot DECISION stays in sg_gate.c. /dev/shmem is a
+ * tmpfs: it survives a process or HAM restart, not a node reboot, which is the
+ * right scope -- within one boot an operator's approved policy should outlive a
+ * crash; across a reboot the firmware's boot image should win. */
+
+static int sg_qnx_lkg_path(char *out, size_t cap, const char *suffix)
+{
+    size_t a = strlen(SG_LKG_POLICY);
+    size_t b = strlen(suffix);
+
+    if (a + b + 1u > cap)
+    {
+        return -1;
+    }
+    memcpy(out, SG_LKG_POLICY, a);
+    memcpy(out + a, suffix, b);
+    out[a + b] = '\0';
+    return 0;
+}
+
+#define SG_QNX_LKG_PATH_MAX 256u
+
+static int sg_qnx_lkg_read_epoch(void *ctx)
+{
+    char  path[SG_QNX_LKG_PATH_MAX];
+    FILE *f;
+    int   v = 0;
+
+    (void)ctx;
+    if (sg_qnx_lkg_path(path, sizeof path, ".epoch") != 0)
+    {
+        return -1;
+    }
+    f = fopen(path, "rb");
+    if (f == NULL)
+    {
+        return 0;   /* no epoch: first boot */
+    }
+    if (fscanf(f, "%d", &v) != 1)
+    {
+        v = 0;
+    }
+    (void)fclose(f);
+    return (v < 0) ? 0 : v;
+}
+
+static int sg_qnx_lkg_write_epoch(void *ctx, int value)
+{
+    char  path[SG_QNX_LKG_PATH_MAX];
+    FILE *f;
+
+    (void)ctx;
+    if (sg_qnx_lkg_path(path, sizeof path, ".epoch") != 0)
+    {
+        return -1;
+    }
+    f = fopen(path, "wb");
+    if (f == NULL)
+    {
+        return -1;
+    }
+    if (fprintf(f, "%d\n", value) < 0)
+    {
+        (void)fclose(f);
+        return -1;
+    }
+    return (fclose(f) == 0) ? 0 : -1;
+}
+
+static int sg_qnx_lkg_read_bytes(void *ctx, uint8_t *buf, size_t cap,
+                                 size_t *out_len)
+{
+    FILE  *f;
+    size_t n;
+
+    (void)ctx;
+    f = fopen(SG_LKG_POLICY, "rb");
+    if (f == NULL)
+    {
+        return -1;
+    }
+    n = fread(buf, 1u, cap, f);
+    (void)fclose(f);
+    *out_len = n;
+    return (n > 0u) ? 0 : -1;
+}
+
+static void sg_qnx_lkg_io(sg_lkg_io_t *io)
+{
+    io->ctx = NULL;
+    io->read_epoch = sg_qnx_lkg_read_epoch;
+    io->write_epoch = sg_qnx_lkg_write_epoch;
+    io->read_bytes = sg_qnx_lkg_read_bytes;
+}
+
+/* Mirror an accepted envelope, then set the epoch to 1 ("stored, not yet booted
+ * from"). The NEXT start bumps it to 2, which is what selects the LKG path. */
+static int sg_qnx_lkg_store(const uint8_t *bytes, size_t len)
+{
+    FILE *f;
+
+    if (bytes == NULL || len == 0u)
+    {
+        return -1;
+    }
+    f = fopen(SG_LKG_POLICY, "wb");
+    if (f == NULL)
+    {
+        return -1;
+    }
+    if (fwrite(bytes, 1u, len, f) != len)
+    {
+        (void)fclose(f);
+        return -1;
+    }
+    if (fclose(f) != 0)
+    {
+        return -1;
+    }
+    return sg_qnx_lkg_write_epoch(NULL, 1);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -645,6 +778,24 @@ static int sg_qnx_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
                       "can-gate: POLICY_LOAD %zu bytes rc=%d "
                       "(generation=%u program_valid=%d)\n",
                       (size_t)got, rc, g->generation, g->program_valid);
+        if (rc == 0)
+        {
+            /* C9: mirror the accepted image so a restart can come back on it.
+             * Persistence is best-effort by design: an unwritable LKG costs the
+             * restart convenience, never the safety function, so a failure is
+             * reported and the load still succeeds. A REJECTED load persists
+             * nothing, so a corrupt image can never become "last known good". */
+            size_t sealed_n = 0u;
+            const uint8_t *sealed_bytes = sg_gate_sealed_bytes(g, &sealed_n);
+
+            if (sg_qnx_lkg_store(sealed_bytes, sealed_n) != 0)
+            {
+                (void)fprintf(stderr,
+                              "can-gate: could not persist the LKG policy to "
+                              "%s (restart will use the boot policy)\n",
+                              SG_LKG_POLICY);
+            }
+        }
 
         /* Reply with the identity of whatever policy is now advertised: on
          * success the new one, on failure the previous generation plus
@@ -980,9 +1131,37 @@ int sg_qnx_run(const sg_runtime_t *rt)
         return -1;
     }
 
-    /* 2. Boot-time policy (D5). A failure here leaves the gate latched but the
-     *    device available, so an operator can still devctl a good image in. */
-    (void)sg_qnx_load_initial_policy(sg_gate, SG_INITIAL_POLICY);
+    /* 2. Policy: on a RESTART, re-verify the last known good image and come up
+     *    LATCHED with SG_PANIC_RESTART, so a restart can never silently resume
+     *    traffic (C9). On a first boot, use the firmware's boot policy (D5).
+     *
+     *    A failure either way leaves the gate latched but the device available,
+     *    so an operator can still devctl a good image in. */
+    {
+        sg_lkg_io_t lkg_io;
+        int restored;
+
+        sg_qnx_lkg_io(&lkg_io);
+        restored = sg_gate_boot_from_lkg(sg_gate, &lkg_io);
+
+        if (restored == 1)
+        {
+            /* Latched regardless of whether the LKG re-verified: a restart is an
+             * event an operator must acknowledge. If verification failed the gate
+             * additionally has no program, so traffic stays blocked. */
+            sg_gate_latch(sg_gate, (uint32_t)SG_PANIC_RESTART);
+            (void)fprintf(stderr,
+                          "can-gate: restarted on the last known good policy "
+                          "(generation=%u program_valid=%d); latched "
+                          "SG_PANIC_RESTART until an operator clears it\n",
+                          (unsigned)sg_gate->generation,
+                          sg_gate->program_valid);
+        }
+        else
+        {
+            (void)sg_qnx_load_initial_policy(sg_gate, SG_INITIAL_POLICY);
+        }
+    }
 
     /* 3. Dispatch channel. dispatch_create_channel() is the QNX 8.0 call that
      *    also gives the resmgr its channel id up front. */

@@ -37,7 +37,8 @@ typedef struct sg_gate {
      * single-threaded by construction (one resmgr thread, SCHED_FIFO), which
      * is the same discipline QNX resource managers use for io_write(). */
     uint8_t  policy_bytes[SG_MAX_POLICY_BYTES];
-    size_t   policy_len;
+    size_t   policy_len;      /* payload bytes, i.e. the SGBF image          */
+    size_t   sealed_len;      /* whole envelope incl. prefix + signature     */
 
     /* Staging buffer for C6 verify-then-swap. A candidate envelope is validated
      * entirely inside `staging_bytes`; only after every layer passes are the
@@ -113,6 +114,36 @@ void sg_gate_eval(sg_gate_t *g, const sg_can_frame_t *frame, sg_vm_result_t *out
  * meaning and a policy that requires a real port rejects an unbound frame. */
 void sg_gate_eval_from(sg_gate_t *g, const sg_can_frame_t *frame,
                        uint32_t ingress, sg_vm_result_t *out);
+
+/* ------------------------------------------------------------------------- */
+/* C9: restart from the last known good policy                                */
+/* ------------------------------------------------------------------------- */
+
+/* The gate core is deliberately OS-free (eval check c:gate-core-os-free), so it
+ * cannot open a file. The platform supplies these three callbacks and the CORE
+ * owns the decision: what counts as a restart, whether the stored bytes are
+ * trustworthy, and what state the gate is left in. That keeps the boot rule unit
+ * testable on the host with no filesystem at all.
+ *
+ *   read_epoch(ctx)                  -> the stored boot epoch, 0 if absent, <0 error
+ *   write_epoch(ctx, v)              -> 0 on success
+ *   read_bytes(ctx, buf, cap, &n)    -> 0 and n>0 when an image was read
+ */
+typedef struct sg_lkg_io {
+    void *ctx;
+    int (*read_epoch)(void *ctx);
+    int (*write_epoch)(void *ctx, int value);
+    int (*read_bytes)(void *ctx, uint8_t *buf, size_t cap, size_t *out_len);
+} sg_lkg_io_t;
+
+/* Returns 1 when a restart was detected and handled (the caller MUST latch the
+ * gate with SG_PANIC_RESTART), 0 when there is nothing to restore (use the boot
+ * policy), and -1 on a hard I/O error. */
+int sg_gate_boot_from_lkg(sg_gate_t *g, sg_lkg_io_t *io);
+
+/* The gate's current envelope, for the platform to mirror to its LKG file. NULL
+ * or 0 when no verified program is installed. */
+const uint8_t *sg_gate_sealed_bytes(const sg_gate_t *g, size_t *out_len);
 
 /* Fail-safe latch. Idempotent: a second call increments stats.panics only if
  * the gate was not already latched. */

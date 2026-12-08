@@ -258,7 +258,9 @@ enum sg_panic_reason {
     SG_PANIC_INSN_BUDGET = 3, /* runtime budget exhausted                  */
     SG_PANIC_MEMORY = 4,      /* VM memory violation                       */
     SG_PANIC_INTERNAL = 5,
-    SG_PANIC_OPERATOR = 6     /* explicit operator latch                   */
+    SG_PANIC_OPERATOR = 6,    /* explicit operator latch                   */
+    SG_PANIC_RESTART = 7      /* boot after a restart: policy re-verified,
+                               * gate latched until an operator clears (C9)  */
 };
 
 typedef struct __attribute__((packed)) sg_policy_info {

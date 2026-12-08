@@ -317,12 +317,84 @@ int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len)
      * (devctl LATCH_CLEAR with the token) may release a latched gate. */
     memcpy(g->policy_bytes, g->staging_bytes, len);
     g->policy_len = payload_len;
+    g->sealed_len = len;
     g->prog = prog;
     g->last_hdr = hdr;
     g->program_valid = 1;
     g->generation += 1u;
     g->stats.runs += 1u;
     return 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* C9: restart from the last known good policy                                */
+/* ------------------------------------------------------------------------- */
+/* The DECISION lives here; the FILE I/O does not. sg_gate.c is the
+ * OS-independent, fully deterministic core (eval check c:gate-core-os-free), and
+ * reading /dev/shmem on QNX or a path on macOS belongs to the platform layer.
+ *
+ * So the platform supplies two callbacks and this file owns only the policy:
+ * what counts as a restart, whether the stored bytes are trustworthy, and what
+ * state the gate must be left in. That also means the boot decision is unit
+ * testable on the host with no files at all.
+ *
+ * The plan's rule, literally: the LKG is used only when the boot epoch has
+ * passed 1. persist() stores epoch 1, so the FIRST start after a policy was
+ * approved sees 2 and restores; a start with no epoch at all sees 1 and falls
+ * back to the firmware boot policy.
+ */
+int sg_gate_boot_from_lkg(sg_gate_t *g, sg_lkg_io_t *io)
+{
+    uint8_t  buf[SG_MAX_POLICY_BYTES];
+    size_t   n = 0u;
+    int      epoch;
+    int      rc;
+
+    if (g == NULL || io == NULL || io->read_epoch == NULL ||
+        io->write_epoch == NULL || io->read_bytes == NULL) {
+        return -1;
+    }
+
+    epoch = io->read_epoch(io->ctx);
+    if (epoch < 0) {
+        return -1;
+    }
+
+    /* Bump FIRST and unconditionally. If the process dies while re-verifying,
+     * the next start must still see > 1 and try again; a corrupt LKG must not be
+     * able to demote us back to "first boot" by repeatedly crashing us. */
+    (void)io->write_epoch(io->ctx, epoch + 1);
+
+    rc = io->read_bytes(io->ctx, buf, sizeof buf, &n);
+    if (rc != 0 || n == 0u) {
+        return 0;   /* nothing stored: the caller uses the boot policy */
+    }
+    if (epoch + 1 <= 1) {
+        return 0;   /* stored but never booted from: still a first boot */
+    }
+
+    /* A restart: the FULL load path, signature included. Nothing about "it
+     * worked last time" is trusted. A rejection is a reject -- the previous
+     * policy is not available at boot, so the gate keeps no program and the
+     * caller latches it visibly. */
+    if (sg_gate_load_policy(g, buf, n) != 0) {
+        return 1;
+    }
+    return 1;
+}
+
+const uint8_t *sg_gate_sealed_bytes(const sg_gate_t *g, size_t *out_len)
+{
+    if (out_len != NULL) {
+        *out_len = 0u;
+    }
+    if (g == NULL || !g->program_valid || g->sealed_len == 0u) {
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = g->sealed_len;
+    }
+    return g->policy_bytes;
 }
 
 /* ------------------------------------------------------------------------- */

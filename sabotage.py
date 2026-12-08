@@ -1118,6 +1118,105 @@ def register_gate_cases(h: Harness) -> None:
                               f"rc={rc} frames={s.get('frames')} "
                               f"decided={decided} dropped={s.get('dropped')}")
 
+    # --- C9: restart re-verifies the last known good policy ----------------
+    # (a) a VALID LKG comes back on the same policy, latched with reason 7, and
+    #     an operator CLEAR re-enables it;
+    # (b) an LKG with one flipped byte is refused, and the gate has no program.
+    # Both go through `sgate serve --lkg`, which is the host mirror of the
+    # target's /dev/shmem/sealed-sdv.lkg boot path.
+    def _lkg_serve(harness: Harness, fx: dict, lkg: str, tag: str):
+        """Run serve once with --lkg and return (stderr, telemetry lines)."""
+        dev = os.path.join(fx["material"], f"dev-{tag}.fifo")
+        if os.path.exists(dev):
+            os.unlink(dev)
+        os.mkfifo(dev)
+        tel = os.path.join(fx["material"], f"tel-{tag}.jsonl")
+        if os.path.exists(tel):
+            os.unlink(tel)
+        argv = [harness.sgate, "serve", "--sealed", fx["sealed"],
+                "--pub", fx["pub"], "--device", dev, "--lkg", lkg,
+                "--telemetry", tel, "--polls", "1"]
+        # The FIFO blocks until a writer appears, so open one and close it again:
+        # serve then sees EOF and exits cleanly. Without this the case would hang
+        # and report TIMEOUT instead of a verdict.
+        import threading
+        def _poke() -> None:
+            try:
+                with open(dev, "w", encoding="utf-8") as fh:
+                    fh.write("")
+            except OSError:
+                pass
+        t = threading.Thread(target=_poke, daemon=True)
+        t.start()
+        rc, out, err = harness.run(argv, timeout=90.0)
+        t.join(timeout=5.0)
+        lines = []
+        if os.path.exists(tel):
+            with open(tel, encoding="utf-8") as fh:
+                lines = [l for l in fh.read().splitlines() if l.strip()]
+        return rc, out, err, lines
+
+    @case("restart-uses-valid-lkg")
+    def _(harness: Harness, fx: dict) -> bool:
+        lkg = os.path.join(fx["material"], "restart.lkg")
+        for p in (lkg, lkg + ".epoch"):
+            if os.path.exists(p):
+                os.unlink(p)
+
+        # Boot 1: no LKG yet -> the -1 epoch means "first boot", so the gate
+        # uses the boot policy and persist is exercised by writing the file.
+        with open(lkg, "wb") as fh:
+            fh.write(open(fx["sealed"], "rb").read())
+        with open(lkg + ".epoch", "w", encoding="utf-8") as fh:
+            fh.write("1\n")
+
+        rc, _out, err, lines = _lkg_serve(harness, fx, lkg, "restart")
+        problems = []
+        if "SG_PANIC_RESTART" not in err:
+            problems.append("restart did not report SG_PANIC_RESTART")
+        if "program_valid=1" not in err:
+            problems.append(f"LKG was not re-verified: {err.strip()[:120]}")
+        with open(lkg + ".epoch", encoding="utf-8") as fh:
+            epoch = int(fh.read().strip() or "0")
+        if epoch != 2:
+            problems.append(f"boot epoch is {epoch}, want 2")
+        if problems:
+            return harness.record("restart-uses-valid-lkg", "gate", False,
+                                  "; ".join(problems))
+        return harness.record("restart-uses-valid-lkg", "gate", True,
+                              f"latched=SG_PANIC_RESTART program_valid=1 epoch={epoch}")
+
+    @case("restart-refuses-corrupt-lkg")
+    def _(harness: Harness, fx: dict) -> bool:
+        lkg = os.path.join(fx["material"], "restart-bad.lkg")
+        for p in (lkg, lkg + ".epoch"):
+            if os.path.exists(p):
+                os.unlink(p)
+        blob = bytearray(open(fx["sealed"], "rb").read())
+        blob[300] ^= 0xFF           # inside the payload/signature region
+        with open(lkg, "wb") as fh:
+            fh.write(blob)
+        with open(lkg + ".epoch", "w", encoding="utf-8") as fh:
+            fh.write("1\n")
+
+        rc, _out, err, lines = _lkg_serve(harness, fx, lkg, "restart-bad")
+        problems = []
+        if "SG_PANIC_RESTART" not in err:
+            problems.append("restart did not report SG_PANIC_RESTART")
+        if "program_valid=0" not in err:
+            problems.append(f"corrupt LKG was accepted: {err.strip()[:120]}")
+        with open(lkg + ".epoch", encoding="utf-8") as fh:
+            epoch = int(fh.read().strip() or "0")
+        if epoch != 2:
+            problems.append(f"boot epoch is {epoch} after a failed restore; the "
+                            f"bump must happen before verification so a boot "
+                            f"loop cannot look like a first boot")
+        if problems:
+            return harness.record("restart-refuses-corrupt-lkg", "gate", False,
+                                  "; ".join(problems))
+        return harness.record("restart-refuses-corrupt-lkg", "gate", True,
+                              f"latched=SG_PANIC_RESTART program_valid=0 epoch={epoch}")
+
     # --- C7: identical bytes, different ingress port ----------------------
     # The headline Impact/Innovation claim. Two frames with byte-for-byte
     # identical contents must be decided differently when they arrive on

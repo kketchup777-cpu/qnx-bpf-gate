@@ -208,6 +208,31 @@ nothing valid to re-enable.
 `sg_gate_latch_clear()` re-enables it. Clearing is only possible with
 `SG_LATCH_CLEAR_TOKEN`.
 
+## 6c. Restart re-verifies the last known good policy (C9)
+
+An accepted load mirrors itself to a last-known-good file (`/dev/shmem/sealed-sdv.lkg`
+on QNX, `--lkg PATH` on the host) plus a `.epoch` sidecar. On start:
+
+```
+epoch = read_epoch()              # 0 when the file is absent
+write_epoch(epoch + 1)            # ALWAYS, before anything else
+if no stored bytes:        -> first boot, use the boot policy
+if epoch + 1 <= 1:         -> stored but never booted from, boot policy
+otherwise:                 -> RESTART: re-verify through sg_gate_load_policy()
+                              (full seal + signature), then latch SG_PANIC_RESTART
+```
+
+The epoch is bumped **before** verification so a corrupt LKG that crashes the
+gate cannot demote the next start back to "first boot". A rejected LKG leaves
+the gate with no program: blocked, latched, and the rejection counted.
+
+A restart always latches. Traffic resumes only when an operator issues
+`CLEAR` with the token, which is the same gate an operator already owns.
+
+`sg_gate.c` stays OS-free (eval check `c:gate-core-os-free`): the storage lives
+behind `sg_lkg_io_t` in the platform layer, and the decision is unit-testable
+with an in-memory filesystem.
+
 ## 7. Frame JSONL (attack generator -> gateway)
 
 One object per line, same key order:

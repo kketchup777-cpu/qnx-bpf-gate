@@ -195,6 +195,9 @@ if [ -x "$CLI" ]; then
        > $E2E/sim.out 2>&1"
   check_that "e2e:sim-summary-present" "grep -q '^SUMMARY ' $E2E/sim.out"
   check_that "e2e:telemetry-not-empty" "test -s $E2E/telemetry.jsonl"
+  # C9's restart tests need a REAL sealed envelope, and C has no signer by
+  # design, so test_gate is re-run here with the e2e directory it can read.
+  check_that "c:test_gate-restart" "./$BUILD/test_gate $E2E 2>&1"
   # C8: the verifier proves the longest path fits the budget, and the summary
   # reports it, so an operator can see the margin rather than trust a claim.
   check_that "e2e:sim-reports-fuel-bound" \

@@ -20,6 +20,7 @@
 #include "sg_gate.h"
 #include "sg_vm.h"
 #include "sg_crypto.h"
+#include "sg_sys.h"
 #include "sg_test.h"
 
 #include <stdio.h>
@@ -368,6 +369,190 @@ static void test_clear_reenables_valid_program(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* C9: restart from the last known good policy                                */
+/* ------------------------------------------------------------------------- */
+/* The LKG is a convenience, and the tests are written to prove it cannot become
+ * a back door: it is re-verified in full on every boot, a corrupt one is
+ * refused, and the caller latches either way so a restart never silently
+ * resumes traffic. */
+
+/* The LKG tests need a REAL sealed envelope, which only the Rust CLI can
+ * produce (C has no signer, by design). `dir` is the e2e fixture directory that
+ * eval.sh hands every suite; when it is absent the tests SKIP by returning
+ * early, so a bare `make selftest` still works. */
+/* The LKG tests need a REAL sealed envelope, and C has no signer by design, so
+ * they read the e2e fixtures eval.sh produces. `dir` is that directory; when it
+ * is absent the tests return early so a bare `make selftest` still works. */
+static uint8_t g_sealed[SG_MAX_POLICY_BYTES * 2u];
+static size_t  g_sealed_len;
+static uint8_t g_pub[32];
+
+static int lkg_fixtures(const char *dir)
+{
+    char path[512];
+    FILE *f;
+
+    if (dir == NULL) {
+        return -1;
+    }
+    (void)snprintf(path, sizeof path, "%s/steer_guard.sealed", dir);
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        return -1;
+    }
+    g_sealed_len = fread(g_sealed, 1u, sizeof g_sealed, f);
+    (void)fclose(f);
+    /* dev.pub is 65 bytes of lowercase HEX text, not raw key material. Use the
+     * same parser the driver uses so the test cannot disagree with the target. */
+    (void)snprintf(path, sizeof path, "%s/dev.pub", dir);
+    if (sg_read_pubkey_hex(path, g_pub) != 0) {
+        return -1;
+    }
+    return (g_sealed_len > 0u) ? 0 : -1;
+}
+
+/* C9 test harness: an in-memory LKG, so the boot rule is tested with no
+ * filesystem at all. That is the point of sg_lkg_io_t -- the decision lives in
+ * the OS-free core, the storage is somebody else's problem. */
+typedef struct {
+    uint8_t bytes[SG_MAX_POLICY_BYTES];
+    size_t  len;
+    int     epoch;      /* 0 = absent, like a first boot */
+    int     present;
+} lkg_mem_t;
+
+static int lkg_mem_read_epoch(void *ctx)
+{
+    return ((lkg_mem_t *)ctx)->epoch;
+}
+
+static int lkg_mem_write_epoch(void *ctx, int v)
+{
+    ((lkg_mem_t *)ctx)->epoch = v;
+    return 0;
+}
+
+static int lkg_mem_read_bytes(void *ctx, uint8_t *buf, size_t cap, size_t *n)
+{
+    lkg_mem_t *m = (lkg_mem_t *)ctx;
+
+    *n = 0u;
+    if (!m->present || m->len == 0u || m->len > cap) {
+        return -1;
+    }
+    memcpy(buf, m->bytes, m->len);
+    *n = m->len;
+    return 0;
+}
+
+static void test_lkg_roundtrip(const char *dir)
+{
+    static sg_gate_t g;
+    static lkg_mem_t mem;
+    sg_lkg_io_t io;
+    sg_policy_info_t before;
+    sg_policy_info_t after;
+
+    if (lkg_fixtures(dir) != 0) {
+        return;   /* no e2e fixtures available */
+    }
+    memset(&mem, 0, sizeof mem);
+    io.ctx = &mem;
+    io.read_epoch = lkg_mem_read_epoch;
+    io.write_epoch = lkg_mem_write_epoch;
+    io.read_bytes = lkg_mem_read_bytes;
+
+    sg_gate_init(&g);
+    (void)sg_gate_bind_signer(&g, g_pub);
+
+    /* Nothing stored -> nothing to restore, so the caller uses the boot policy. */
+    CHECK_EQ_INT(sg_gate_boot_from_lkg(&g, &io), 0);
+    CHECK_EQ_INT(g.program_valid, 0);
+
+    /* Load the fixture policy, then mirror it as an LKG at epoch 1. */
+    CHECK_EQ_INT(sg_gate_load_policy(&g, g_sealed, g_sealed_len), 0);
+    sg_gate_policy_info(&g, &before);
+    memcpy(mem.bytes, sg_gate_sealed_bytes(&g, &mem.len), mem.len);
+    mem.present = 1;
+    mem.epoch = 1;
+
+    /* Restart: re-verified, and identity is preserved. */
+    sg_gate_init(&g);
+    (void)sg_gate_bind_signer(&g, g_pub);
+    CHECK_EQ_INT(sg_gate_boot_from_lkg(&g, &io), 1);
+    CHECK_EQ_INT(g.program_valid, 1);
+    sg_gate_policy_info(&g, &after);
+    CHECK_EQ_INT(after.policy_hash, before.policy_hash);
+    CHECK_EQ_INT(after.generation, 1u);
+    CHECK_EQ_INT(mem.epoch, 2);      /* bumped: we booted from it */
+}
+
+static void test_lkg_corrupt_is_refused(const char *dir)
+{
+    static sg_gate_t g;
+    static lkg_mem_t mem;
+    sg_lkg_io_t io;
+
+    if (lkg_fixtures(dir) != 0) {
+        return;
+    }
+    memset(&mem, 0, sizeof mem);
+    io.ctx = &mem;
+    io.read_epoch = lkg_mem_read_epoch;
+    io.write_epoch = lkg_mem_write_epoch;
+    io.read_bytes = lkg_mem_read_bytes;
+
+    memcpy(mem.bytes, g_sealed, g_sealed_len);
+    mem.len = g_sealed_len;
+    mem.present = 1;
+    mem.epoch = 1;
+    mem.bytes[300] ^= 0xFFu;          /* inside the payload/signature region */
+
+    sg_gate_init(&g);
+    (void)sg_gate_bind_signer(&g, g_pub);
+    CHECK_EQ_INT(sg_gate_boot_from_lkg(&g, &io), 1);
+    CHECK_EQ_INT(g.program_valid, 0);
+    CHECK(g.stats.tamper >= 1u);
+    /* The epoch advanced by exactly one: the bump happens BEFORE verification,
+     * so a crash loop can never be mistaken for a first boot. */
+    CHECK_EQ_INT(mem.epoch, 2);
+
+    {
+        sg_can_frame_t f2;
+        sg_vm_result_t r;
+
+        frame(&f2, SG_CAN_ID_STEERING, 8u, 1800u);
+        sg_gate_eval(&g, &f2, &r);
+        CHECK_EQ_INT(r.verdict, SG_VERDICT_BLOCK);
+    }
+}
+
+static void test_lkg_epoch_rule(void)
+{
+    /* The plan's rule in isolation: epoch == 0 is a first boot and must ignore a
+     * stored image entirely, whatever it contains. This is what stops a stale
+     * /dev/shmem file from silently becoming policy after a clean reflash. */
+    static sg_gate_t g;
+    static lkg_mem_t mem;
+    sg_lkg_io_t io;
+
+    memset(&mem, 0, sizeof mem);
+    io.ctx = &mem;
+    io.read_epoch = lkg_mem_read_epoch;
+    io.write_epoch = lkg_mem_write_epoch;
+    io.read_bytes = lkg_mem_read_bytes;
+
+    mem.present = 1;
+    mem.len = 4u;                     /* garbage, and it must not be read */
+    mem.epoch = 0;
+
+    sg_gate_init(&g);
+    CHECK_EQ_INT(sg_gate_boot_from_lkg(&g, &io), 0);
+    CHECK_EQ_INT(g.program_valid, 0);
+    CHECK_EQ_INT(g.stats.tamper, 0u); /* never even looked at the bytes */
+}
+
+/* ------------------------------------------------------------------------- */
 /* Telemetry                                                                 */
 /* ------------------------------------------------------------------------- */
 
@@ -528,8 +713,10 @@ static void test_history_ring(void)
 
 /* ------------------------------------------------------------------------- */
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const char *dir = (argc > 1) ? argv[1] : NULL;
+
     printf("== gate ==\n");
     test_closed_by_default();
     test_counter_conservation();
@@ -539,6 +726,9 @@ int main(void)
     test_latch_clear_token();
     test_rejected_load_keeps_previous_policy();
     test_clear_reenables_valid_program();
+    test_lkg_roundtrip(dir);
+    test_lkg_corrupt_is_refused(dir);
+    test_lkg_epoch_rule();
     test_load_rejects_null_and_overlong();
     test_telemetry_contract();
     test_telemetry_deterministic();
