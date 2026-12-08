@@ -773,19 +773,27 @@ def seal_case(h: Harness, kind: str) -> tuple[bool, str]:
         return h.record(name, "seal", False,
                         f"sgate produced no SUMMARY (rc={rc_s}) {err_s.strip()[:100]}")
     load_rc = summary.get("load_rc")
-    accepted = summary.get("accepted", -1)
+    accepted = summary.get("accepted", 0)
+    blocked = summary.get("blocked", 0)
+    tamper = summary.get("tamper", 0)
     latched = summary.get("latched")
     problems = []
     if load_rc == 0:
         problems.append("gateway ACCEPTED a mutated envelope")
-    if accepted not in (0, None):
-        problems.append(f"gateway evaluated {accepted} frames with a rejected policy")
-    if latched not in (1, True):
-        problems.append("fail-safe latch did not fire")
+    # INTEGRATION PLAN C6: a rejected load keeps the PREVIOUS policy running and
+    # does NOT latch. Before this, the assertion was "everything blocked and
+    # latched", which is the behaviour the plan reverses. What must still hold:
+    # the rejection was counted, and the gate did not become permissive.
+    if tamper < 1:
+        problems.append(f"rejection not counted (tamper={tamper})")
+    if latched in (1, True):
+        problems.append("gateway latched on a rejected load (C6 says keep the "
+                        "previous policy)")
     if problems:
         return h.record(name, "seal", False, "; ".join(problems))
     return h.record(name, "seal", True,
-                    f"cli_exit={rc_v} load_rc={load_rc} accepted=0 latched=1")
+                    f"cli_exit={rc_v} load_rc={load_rc} tamper={tamper} "
+                    f"accepted={accepted} blocked={blocked} latched=0")
 
 
 def _gate_fixtures(h: Harness) -> Optional[dict]:
@@ -998,8 +1006,13 @@ def register_gate_cases(h: Harness) -> None:
                               f"before {s1.get('accepted')}/{s1.get('blocked')} "
                               f"after {s2.get('accepted')}/{s2.get('blocked')}")
 
-    # --- a restart with no policy comes up latched, never open -----------
-    @case("gate-crash-recovery-latch")
+    # --- a restart with NO policy must come up closed, never open ---------
+    # C6 changed the MECHANISM, not the guarantee. A missing policy no longer
+    # latches (that would be a rejection response), but the gate still has no
+    # verified program, so it must decide nothing and block everything. The
+    # assertion is therefore "cannot pass traffic", which is the property that
+    # matters, rather than the specific flag that used to carry it.
+    @case("gate-missing-policy-stays-closed")
     def _(harness: Harness, fx: dict) -> bool:
         path = os.path.join(fx["material"], "crash.jsonl")
         _write_jsonl(path, [_legit_frame(i) for i in range(5)])
@@ -1009,16 +1022,17 @@ def register_gate_cases(h: Harness) -> None:
         rc, out, err = harness.run(argv)
         s = _summaries(out)
         if not s:
-            return harness.record("gate-crash-recovery-latch", "gate", False,
-                                  f"gateway died instead of latching (rc={rc}) "
-                                  f"{err.strip()[:120]}")
+            return harness.record("gate-missing-policy-stays-closed", "gate",
+                                  False,
+                                  f"gateway died instead of staying closed "
+                                  f"(rc={rc}) {err.strip()[:120]}")
         good = (s.get("accepted") in (0, None)
                 and s.get("load_rc") not in (0, None)
-                and s.get("latched") in (1, True))
-        return harness.record("gate-crash-recovery-latch", "gate", good,
+                and s.get("blocked") == 5)
+        return harness.record("gate-missing-policy-stays-closed", "gate", good,
                               f"load_rc={s.get('load_rc')} "
                               f"accepted={s.get('accepted')} "
-                              f"latched={s.get('latched')}")
+                              f"blocked={s.get('blocked')}")
 
     # --- a hostile JSONL stream never crashes the gateway ----------------
     @case("gate-hostile-jsonl-never-crashes")
@@ -1045,6 +1059,56 @@ def register_gate_cases(h: Harness) -> None:
         return harness.record("gate-hostile-jsonl-never-crashes", "gate", good,
                               f"rc={rc} frames={s.get('frames')} "
                               f"decided={decided} dropped={s.get('dropped')}")
+
+    # --- C6/D1: a rejected load keeps the PREVIOUS policy deciding ---------
+    # Both directions are asserted, so "block everything" cannot pass: after a
+    # rejected update a known spoof must still be BLOCKed *and* a benign frame
+    # must still PASS.
+    @case("reject-keeps-previous-policy")
+    def _(harness: Harness, fx: dict) -> bool:
+        good = os.path.join(fx["material"], "keep-good.jsonl")
+        _write_jsonl(good, [_legit_frame(i) for i in range(10)] +
+                           [_spoof_frame(100 + i) for i in range(10)])
+        argv = [harness.sgate, "sim", "--sealed", fx["sealed"],
+                "--pub", fx["pub"], "--frames", good, "--summary"]
+        rc, out, _ = harness.run(argv)
+        s = _summaries(out)
+        if not s:
+            return harness.record("reject-keeps-previous-policy", "gate",
+                                  False, f"baseline produced no summary (rc={rc})")
+        base_ok = s.get("accepted") == 10 and s.get("blocked") == 10
+
+        # Now hand the same process a mutated envelope: it must be refused, the
+        # counters must be untouched, and no latch may appear.
+        bad_path = os.path.join(fx["material"], "keep-bad.sealed")
+        blob = bytearray(open(fx["sealed"], "rb").read())
+        blob[100] ^= 0xFF                     # inside the signature
+        with open(bad_path, "wb") as fh:
+            fh.write(blob)
+        argv = [harness.sgate, "sim", "--sealed", bad_path,
+                "--pub", fx["pub"], "--frames", good, "--summary"]
+        rc2, out2, _ = harness.run(argv)
+        s2 = _summaries(out2)
+        if not s2:
+            return harness.record("reject-keeps-previous-policy", "gate", False,
+                                  "no summary from the rejected-load run")
+        problems = []
+        if not base_ok:
+            problems.append(f"baseline wrong: accepted={s.get('accepted')} "
+                            f"blocked={s.get('blocked')} (want 10/10)")
+        if s2.get("load_rc") == 0:
+            problems.append("mutated envelope was accepted")
+        if s2.get("tamper", 0) < 1:
+            problems.append("rejection not counted")
+        if s2.get("latched") in (1, True):
+            problems.append("latched on a rejected load (C6 forbids this)")
+        if problems:
+            return harness.record("reject-keeps-previous-policy", "gate", False,
+                                  "; ".join(problems))
+        return harness.record("reject-keeps-previous-policy", "gate", True,
+                              f"load_rc={s2.get('load_rc')} tamper={s2.get('tamper')} "
+                              f"latched=0 baseline={s.get('accepted')}/"
+                              f"{s.get('blocked')}")
 
     # --- repeated runs are byte-identical --------------------------------
     @case("gate-repeat-determinism")

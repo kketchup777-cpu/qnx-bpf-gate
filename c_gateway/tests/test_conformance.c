@@ -889,7 +889,9 @@ static void test_gate_load_rejections(void)
     sg_gate_init(&g);
     CHECK(sg_gate_load_policy(&g, sealed, len) != 0);
 
-    /* Tampered payload -> the load fails and the latch fires. */
+    /* Tampered payload -> the load fails and the REJECTION IS COUNTED, but the
+     * gate does NOT latch and the (empty) policy state is untouched: C6 keeps a
+     * failed update from stopping traffic. */
     sg_gate_init(&g);
     CHECK_EQ_INT(sg_gate_bind_signer(&g, pub), 0);
     {
@@ -898,7 +900,7 @@ static void test_gate_load_rejections(void)
         CHECK(sg_gate_load_policy(&g, sealed, len) != 0);
         sealed[SG_SEAL_PAYLOAD_OFF + 5u] = saved;
     }
-    CHECK_EQ_INT(g.latched, 1);
+    CHECK_EQ_INT(g.latched, 0);
     sg_gate_stats(&g, &st);
     CHECK(st.tamper >= 1u);
     CHECK_EQ_INT(st.runs, 0u);

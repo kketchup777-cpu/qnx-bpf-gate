@@ -794,13 +794,16 @@ static void sg_st_load_rejects(void)
     SG_ST(sg_gate_bind_signer(g, zero_key) == -1);
     SG_ST(g->signer_bound == 0);
 
-    /* Loading before a signer is bound is a tamper event, not a no-op. */
+    /* Loading before a signer is bound is a tamper event: counted and
+     * attributed, but NOT a latch (integration plan C6 -- a rejected update
+     * must not stop the traffic the previous policy was deciding). */
     SG_ST(sg_gate_load_policy(g, junk, sizeof junk) == -1);
-    SG_ST(g->latched == 1);
-    SG_ST(g->panic_reason == (uint32_t)SG_PANIC_TAMPER);
+    SG_ST(g->latched == 0);
+    SG_ST(g->panic_reason == (uint32_t)SG_PANIC_NONE);
     SG_ST(g->stats.tamper == 1u);
     SG_ST(g->stats.runs == 0u);
     SG_ST(g->program_valid == 0);
+    SG_ST(g->last_reject.count == 1u);
 
     /* An empty or oversized envelope is refused without touching the gate. */
     sg_gate_init(g);
@@ -808,10 +811,11 @@ static void sg_st_load_rejects(void)
     SG_ST(sg_gate_bind_signer(g, zero_key) == 0);
     SG_ST(g->signer_bound == 1);
     SG_ST(sg_gate_load_policy(g, NULL, 0u) == -1);
-    SG_ST(g->program_valid == 0 && g->latched == 1);
+    SG_ST(g->program_valid == 0 && g->latched == 0);
     SG_ST(sg_gate_load_policy(g, junk, (size_t)SG_MAX_POLICY_BYTES + 1u) == -1);
     SG_ST(g->stats.tamper == 2u);
-    SG_ST(g->stats.panics == 1u); /* the second rejection adds no new panic */
+    SG_ST(g->stats.panics == 0u); /* rejections never latch (C6) */
+    SG_ST(g->last_reject.count == 2u);
 
     memset(&res, 0, sizeof res);
     sg_gate_eval(g, &frame, &res);

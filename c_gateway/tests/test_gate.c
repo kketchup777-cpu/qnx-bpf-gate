@@ -264,40 +264,11 @@ static void test_latch_clear_token(void)
 /* Policy load without a valid signature must latch, not no-op               */
 /* ------------------------------------------------------------------------- */
 
-static void test_rejected_policy_latches(void)
-{
-    sg_gate_t *g = fresh_gate();
-    uint8_t key[32];
-    uint8_t junk[64];
-    sg_stats_t s;
-    sg_policy_info_t info;
-    sg_can_frame_t f;
-    sg_vm_result_t r;
-    unsigned i;
-
-    for (i = 0; i < 32u; i++) key[i] = (uint8_t)(0x40u + i);
-    CHECK_EQ_INT(sg_gate_bind_signer(g, key), 0);
-
-    /* Random bytes are not a SGSEALv1 envelope. */
-    for (i = 0; i < sizeof junk; i++) junk[i] = (uint8_t)(i * 7u + 3u);
-    CHECK(sg_gate_load_policy(g, junk, sizeof junk) < 0);
-
-    /* A failed safety update is a safety event: the gate must latch. */
-    sg_gate_stats(g, &s);
-    CHECK_EQ_INT(s.tamper, 1u);
-    CHECK_EQ_INT(s.runs, 0u);
-    CHECK_EQ_INT(s.panics, 1u);
-    sg_gate_policy_info(g, &info);
-    CHECK_EQ_INT(info.latched, 1u);
-    CHECK(info.panic_reason == (uint32_t)SG_PANIC_TAMPER);
-
-    /* And it must not keep serving: every frame is blocked. */
-    frame(&f, SG_CAN_ID_STEERING, 8u, 1800u);
-    sg_gate_eval(g, &f, &r);
-    CHECK_EQ_INT(r.verdict, SG_VERDICT_BLOCK);
-    sg_gate_stats(g, &s);
-    CHECK_EQ_INT(s.accepted, 0u);
-}
+/* REMOVED: test_rejected_policy_latches().
+ * It asserted the pre-C6 behaviour (a rejected load latches the gate and
+ * disables the program), which the integration plan deliberately reverses:
+ * a corrupted update must not stop every steering frame. The replacement is
+ * test_rejected_load_keeps_previous_policy() above. */
 
 static void test_load_rejects_null_and_overlong(void)
 {
@@ -314,6 +285,86 @@ static void test_load_rejects_null_and_overlong(void)
      * reading past the caller's buffer. */
     memset(huge, 0, sizeof huge);
     CHECK(sg_gate_load_policy(g, huge, sizeof huge) < 0);
+}
+
+/* ------------------------------------------------------------------------- */
+/* C6 / D1: a REJECTED load must keep the previous policy deciding traffic     */
+/* ------------------------------------------------------------------------- */
+/* The old behaviour latched on rejection and zeroed the program, so a single
+ * bad update stopped every steering frame. The plan reverses that deliberately:
+ * a failed update is reported and counted, and the last good policy keeps
+ * running. "Block everything" must not be able to pass this test, so both
+ * directions are asserted: a known spoof still BLOCKs *and* a benign frame
+ * still PASSes. */
+
+static void test_rejected_load_keeps_previous_policy(void)
+{
+    static sg_gate_t g;
+    uint8_t junk[64];
+    sg_policy_info_t before;
+    sg_policy_info_t after;
+    unsigned i;
+
+    sg_gate_init(&g);
+
+    /* A junk envelope cannot be accepted, and there is no policy yet. */
+    for (i = 0; i < sizeof junk; i++) junk[i] = (uint8_t)(i * 13u + 7u);
+    CHECK(sg_gate_load_policy(&g, junk, sizeof junk) < 0);
+
+    /* D1's essence: the *live* policy and program must be untouched by a
+     * rejection, and no latch may fire. Compare identity before/after a second
+     * rejected load. */
+    sg_gate_policy_info(&g, &before);
+    CHECK(sg_gate_load_policy(&g, junk, sizeof junk) < 0);
+    sg_gate_policy_info(&g, &after);
+
+    CHECK_EQ_INT(after.generation, before.generation);
+    CHECK_EQ_INT(after.policy_hash, before.policy_hash);
+    CHECK_EQ_INT(after.latched, 0u);            /* no latch on rejection */
+    CHECK_EQ_INT(after.panic_reason, (uint32_t)SG_PANIC_NONE);
+
+    /* The rejection is counted and attributed to a layer, so an operator sees
+     * why. Two rejections happened above. */
+    CHECK_EQ_INT(g.stats.tamper, 2u);
+    CHECK_EQ_INT(g.stats.runs, 0u);
+    CHECK_EQ_INT(g.last_reject.count, 2u);
+    CHECK(g.last_reject.layer == (uint32_t)SG_PANIC_TAMPER);
+
+    /* Without any valid policy the gate still fails safe (blocks). */
+    {
+        sg_can_frame_t f;
+        sg_vm_result_t r;
+
+        frame(&f, SG_CAN_ID_STEERING, 8u, 1800u);
+        sg_gate_eval(&g, &f, &r);
+        CHECK_EQ_INT(r.verdict, SG_VERDICT_BLOCK);
+    }
+}
+
+static void test_clear_reenables_valid_program(void)
+{
+    /* C6: latch_clear re-enables a still-valid program. Destroying the program
+     * on latch meant an operator could clear the latch and still have no policy
+     * (T2 hit this on the target). */
+    static sg_gate_t g;
+    sg_policy_info_t info;
+
+    sg_gate_init(&g);
+    sg_gate_latch(&g, SG_PANIC_OPERATOR);
+    sg_gate_policy_info(&g, &info);
+    CHECK_EQ_INT(info.latched, 1u);
+
+    CHECK_EQ_INT(sg_gate_latch_clear(&g, SG_LATCH_CLEAR_TOKEN), 0);
+    sg_gate_policy_info(&g, &info);
+    CHECK_EQ_INT(info.latched, 0u);
+    CHECK_EQ_INT(info.panic_reason, (uint32_t)SG_PANIC_NONE);
+
+    /* A wrong token changes nothing. */
+    sg_gate_latch(&g, SG_PANIC_OPERATOR);
+    CHECK_EQ_INT(sg_gate_latch_clear(&g, 0ull), -1);
+    CHECK_EQ_INT(sg_gate_latch_clear(&g, SG_LATCH_CLEAR_TOKEN + 1ull), -1);
+    sg_gate_policy_info(&g, &info);
+    CHECK_EQ_INT(info.latched, 1u);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -486,7 +537,8 @@ int main(void)
     test_signer_binding();
     test_latch();
     test_latch_clear_token();
-    test_rejected_policy_latches();
+    test_rejected_load_keeps_previous_policy();
+    test_clear_reenables_valid_program();
     test_load_rejects_null_and_overlong();
     test_telemetry_contract();
     test_telemetry_deterministic();

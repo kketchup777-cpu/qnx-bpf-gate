@@ -237,13 +237,26 @@ int sg_gate_bind_signer(sg_gate_t *g, const uint8_t pubkey[32])
 /* Policy load                                                                */
 /* ------------------------------------------------------------------------- */
 
+/* Record a rejected load. The running policy is left completely untouched: no
+ * latch, no program_valid change. A failed *update* is not a reason to stop
+ * protecting the bus, which is exactly what D1 got wrong (integration plan C6
+ * reverses it deliberately). The caller learns the layer and status, and the
+ * previous policy keeps deciding traffic. */
+static void sg_gate_note_reject(sg_gate_t *g, uint32_t layer, uint32_t status)
+{
+    g->stats.tamper += 1u;
+    g->last_reject.layer = layer;
+    g->last_reject.status = status;
+    g->last_reject.count += 1u;
+}
+
 int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len)
 {
     const uint8_t *payload = NULL;
     size_t payload_len = 0u;
     sg_seal_hdr_t hdr;
     sg_program_t prog;
-    uint32_t reason;
+    int rc;
 
     if (g == NULL) {
         return -(int)SG_PANIC_TAMPER;
@@ -252,72 +265,59 @@ int sg_gate_load_policy(sg_gate_t *g, const uint8_t *sealed, size_t len)
     memset(&hdr, 0, sizeof hdr);
     memset(&prog, 0, sizeof prog);
 
-    /* A rejected load is a safety event, not a no-op: the failure path below
-     * always disables the program and latches. Anything that cannot even be
-     * framed is treated as tampering. */
-    if (sealed == NULL || len == 0u || len > (size_t)SG_MAX_POLICY_BYTES ||
-        !g->signer_bound) {
-        g->stats.tamper += 1u;
-        g->program_valid = 0;
-        sg_gate_latch(g, (uint32_t)SG_PANIC_TAMPER);
+    if (!g->signer_bound) {
+        sg_gate_note_reject(g, (uint32_t)SG_PANIC_TAMPER, (uint32_t)SG_SEAL_ERR_SIGNER);
+        return -(int)SG_PANIC_TAMPER;
+    }
+    if (sealed == NULL || len == 0u || len > (size_t)SG_MAX_POLICY_BYTES) {
+        sg_gate_note_reject(g, (uint32_t)SG_PANIC_TAMPER, (uint32_t)SG_LOAD_ERR_SHORT);
         return -(int)SG_PANIC_TAMPER;
     }
 
-    /* Copy the envelope into the gate's own immutable buffer *first*: the
-     * loaded program's pointers alias this buffer, so the VM must never read
-     * caller memory that the caller could rewrite or free underneath it. */
-    memcpy(g->policy_bytes, sealed, len);
+    /* VERIFY-THEN-SWAP (C6). The candidate is copied into the STAGING buffer,
+     * never over the live one, and every layer below reads only staging. The
+     * live policy_bytes and prog are untouched until the swap at the end. */
+    memcpy(g->staging_bytes, sealed, len);
 
-    if (sg_seal_open(g->signer_pub, g->policy_bytes, len, &payload,
-                     &payload_len, &hdr) != (int)SG_SEAL_OK) {
-        /* Framing, policy hash, pinned signer and Ed25519 signature all live
-         * behind this one call; every rejection is tampering. */
-        g->stats.tamper += 1u;
-        g->program_valid = 0;
-        sg_gate_latch(g, (uint32_t)SG_PANIC_TAMPER);
+    rc = sg_seal_open(g->signer_pub, g->staging_bytes, len, &payload,
+                      &payload_len, &hdr);
+    if (rc != (int)SG_SEAL_OK) {
+        sg_gate_note_reject(g, (uint32_t)SG_PANIC_TAMPER, (uint32_t)rc);
         return -(int)SG_PANIC_TAMPER;
     }
-
     if (payload == NULL || payload_len == 0u) {
-        g->stats.tamper += 1u;
-        g->program_valid = 0;
-        sg_gate_latch(g, (uint32_t)SG_PANIC_TAMPER);
+        sg_gate_note_reject(g, (uint32_t)SG_PANIC_TAMPER, (uint32_t)SG_SEAL_ERR_BODY);
         return -(int)SG_PANIC_TAMPER;
     }
 
-    /* Stage 1: framing/transport (magic, ABI, sizes, rule table, budget, CRC).
-     * A budget outside 1..SG_MAX_INSN_PER_INVOCATION gets its own reason so
-     * sabotage output can tell "malformed" from "asked for too much CPU". */
-    switch (sg_program_load(payload, payload_len, &prog)) {
-    case SG_LOAD_OK:
-        break;
-    case SG_LOAD_ERR_BUDGET:
-        reason = (uint32_t)SG_PANIC_INSN_BUDGET;
-        g->stats.tamper += 1u;
-        g->program_valid = 0;
-        sg_gate_latch(g, reason);
-        return -(int)reason;
-    default:
-        g->stats.tamper += 1u;
-        g->program_valid = 0;
-        sg_gate_latch(g, (uint32_t)SG_PANIC_TAMPER);
-        return -(int)SG_PANIC_TAMPER;
+    rc = sg_program_load(payload, payload_len, &prog);
+    if (rc != (int)SG_LOAD_OK) {
+        /* A budget outside the cap gets its own reason so sabotage output can
+         * tell "malformed" from "asked for too much CPU". */
+        uint32_t layer = (rc == (int)SG_LOAD_ERR_BUDGET)
+                             ? (uint32_t)SG_PANIC_INSN_BUDGET
+                             : (uint32_t)SG_PANIC_TAMPER;
+
+        sg_gate_note_reject(g, layer, (uint32_t)rc);
+        return -(int)layer;
     }
 
-    /* Stage 2: static verification (opcodes, bounds, no loops, grant rule). */
-    if (sg_program_verify(&prog) != (int)SG_VERIFY_OK) {
-        g->stats.tamper += 1u;
-        g->program_valid = 0;
-        sg_gate_latch(g, (uint32_t)SG_PANIC_VERIFIER);
+    rc = sg_program_verify(&prog);
+    if (rc != (int)SG_VERIFY_OK) {
+        sg_gate_note_reject(g, (uint32_t)SG_PANIC_VERIFIER, (uint32_t)rc);
         return -(int)SG_PANIC_VERIFIER;
     }
 
-    /* Accepted: swap in atomically. Nothing above this line mutated the
-     * running program, so a failing load can never half-install a policy.
-     * An existing latch is deliberately *not* cleared: only an operator
+    /* ACCEPTED. Swap the buffers and the program handle, then publish. The
+     * program's pointers alias g->staging_bytes, so the buffer exchange and the
+     * prog assignment must happen together; `program_valid` is the only store
+     * that makes the new policy reachable, and it goes last.
+     *
+     * An existing latch is deliberately NOT cleared: only an operator
      * (devctl LATCH_CLEAR with the token) may release a latched gate. */
-    g->prog = prog;
+    memcpy(g->policy_bytes, g->staging_bytes, len);
     g->policy_len = payload_len;
+    g->prog = prog;
     g->last_hdr = hdr;
     g->program_valid = 1;
     g->generation += 1u;

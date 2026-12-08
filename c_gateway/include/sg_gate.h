@@ -39,6 +39,22 @@ typedef struct sg_gate {
     uint8_t  policy_bytes[SG_MAX_POLICY_BYTES];
     size_t   policy_len;
 
+    /* Staging buffer for C6 verify-then-swap. A candidate envelope is validated
+     * entirely inside `staging_bytes`; only after every layer passes are the
+     * two buffers exchanged. This is what lets a REJECTED load keep the running
+     * policy (integration plan C6, fixing defect D1), instead of the old
+     * behaviour where the memcpy happened before any check and a rejection had
+     * already destroyed the live policy. */
+    uint8_t  staging_bytes[SG_MAX_POLICY_BYTES];
+
+    /* The most recent rejected load, for incident reporting. `layer` is the
+     * SG_PANIC_* reason, `status` the precise sub-status within that layer. */
+    struct {
+        uint32_t layer;
+        uint32_t status;
+        uint32_t count;
+    } last_reject;
+
     sg_program_t prog;
     int      program_valid;
 

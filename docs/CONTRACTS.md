@@ -152,6 +152,33 @@ Exactly one line per ingested frame, keys in this order, integers only:
 `tamper` counts rejected policy loads (signature/CRC/verifier), `runs` counts
 accepted ones, `panics` counts latch fires, `gen` is `generation`.
 
+## 6b. Policy load: verify-then-swap (C6, reverses D1)
+
+`sg_gate_load_policy()` validates a candidate envelope **entirely inside a
+staging buffer** and swaps only after every layer passes:
+
+```
+copy candidate -> staging_bytes        (never over the live buffer)
+layer 0 seal    -> staging
+layer 1 framing -> staging
+layer 2 verifier -> staging
+ACCEPT: policy_bytes <- staging_bytes; prog <- candidate; program_valid <- 1;
+        generation += 1; runs += 1
+REJECT: tamper += 1; last_reject = {layer, status}; count += 1
+        live policy_bytes / prog / program_valid / generation ALL unchanged
+        NO latch
+```
+
+A rejected load is reported and counted but **does not stop traffic**: the
+previous verified policy keeps deciding frames. A missing or unreachable policy
+at boot is different — the gate then has no verified program at all, so it
+blocks everything (fail-safe), which is also what `CLEAR` leaves when there is
+nothing valid to re-enable.
+
+`sg_gate_latch()` **pauses** a verified program; it must not destroy it, and
+`sg_gate_latch_clear()` re-enables it. Clearing is only possible with
+`SG_LATCH_CLEAR_TOKEN`.
+
 ## 7. Frame JSONL (attack generator -> gateway)
 
 One object per line, same key order:
