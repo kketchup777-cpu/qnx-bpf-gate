@@ -27,6 +27,8 @@ started latched. A corrupt stored policy left it latched with no valid program.
 - **T4 — enforcing secure IFS:** with identical filesystem credentials, each producer could write only to its own ingress, and admin could inspect the control node. All six forbidden node opens returned `EPERM`; counters and policy info were unchanged.
 - **T34 — both on one enforcing secure IFS, one boot:** under immutable system policy `f1b37b28`, the T4 matrix passed (six `EPERM` opens, counters unchanged). Admin loaded the signed policy from a read-only IFS file, HAM (`sg_ham_t`) was armed, and `kill -9` of PID `356371` was followed by a HAM-started `sg_gate_t` PID `905235` with the same CAN policy `0x9feab53c`, generation 1, latched (`panic_reason=7`). After admin clear, identical frames gave one chassis accept and one infotainment block, and the six forbidden opens still returned `EPERM`. No application role gained a permission; only the HAM types were added to the policy.
 
+Two limits of that enforcing IFS: the signed policy ships read-only inside the boot image as `/proc/boot/active.sealed`, so loading a *new* policy there requires rebuilding the IFS or adding a read grant (T34 shows a restart onto the last known good policy, not a hot swap under enforcement), and the gate boots fail-safe latched (`panic_reason=5`, generation 0) until `sg_admin_t` loads the policy.
+
 T3 and T4 ran on separate images; T34 repeats both on one. See the [target evidence and log digests](tests/target/EVIDENCE.md).
 
 **Still pending, and not claimed:** recovery across a guest reboot, enforcement on a descriptor passed between types, admin mutations other than `load` and `clear` on the secure image, and an authenticated boot chain.

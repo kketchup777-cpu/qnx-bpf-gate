@@ -179,8 +179,7 @@ and its self-test deletes a permission to prove it turns red.
 ### What's next
 
 - Extend the secure-image tests to a descriptor passed between types and to administrative mutations. The T4 refusals happened at `open()`, before an unauthorized caller could issue `load`.
-- Capture the codelab's target outputs on QNX and open the codelab PR to
-  `qnx/codelabs`; send the small uBPF build fix in `codelab/patches/` upstream.
+- Send the small uBPF build fix in `codelab/patches/` upstream.
 - A real CAN transceiver driver behind the ingress ports.
 
 ### Honest AI disclosure
