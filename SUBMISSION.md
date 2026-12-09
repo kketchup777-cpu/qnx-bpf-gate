@@ -34,7 +34,7 @@ The tutorial's `cg-ctl` stages and commits unsigned `.cgb` bundles; it is not th
 ## Video
 
 ```
-https://youtu.be/j-Z9BQFdZQ8
+https://youtu.be/T8yKxdNHzF0
 ```
 
 ## Try it out
@@ -197,7 +197,7 @@ models:
 | Claude Opus 5.5 | architecture and integration design, codelab, README and this submission text, demo script, adversarial review against the judging criteria |
 
 Verification uses `eval.sh`, `sabotage.py`, `verify_claims.py` and golden vectors from an independent Python implementation. We report separately which paths ran on QNX. The demo video uses a synthetic voice
-(macOS `say`) and was assembled by AI agents from real command output. Details:
+(Kokoro v1.0 local neural TTS, `am_michael`) and was assembled by AI agents from real command output and target logs. Details:
 `docs/AI_DISCLOSURE.md`.
 
 ---

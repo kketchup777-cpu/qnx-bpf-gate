@@ -20,7 +20,7 @@ approved scope decisions.
 Ordinary local tooling: `cc`/clang, `cargo`, `python3`, `make`, Docker, QNX SDP
 8.0 (`qcc`, `secpolcompile`, `mkqnximage`), `qemu-system-aarch64`.
 
-The demo video's narration is a synthetic voice (macOS `say`), and the video was
+The demo video's narration is a synthetic voice (Kokoro v1.0 local neural TTS, `am_michael`), and the video was
 assembled by AI agents from real command output and real target logs.
 
 ## How the work was organised
