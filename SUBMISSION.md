@@ -1,7 +1,7 @@
 # Devpost submission — QNX Global Hackathon 2026
 
 Paste-ready answers for every field of the Devpost form, in form order. All links and
-figures in this file are final (public YouTube demo: 2:42, under the 3:00 judged window).
+figures in this file are final (public YouTube demo: 2:46, under the 3:00 judged window).
 
 Host results come from `./eval.sh`. Target results are labeled by run: T2 used an earlier gateway on an open QEMU image; T3 and T4 ran the signed gateway from `497dfaf` on separate QNX 8.0 `aarch64le` images, and T34 ran both checks on one enforcing secure IFS in a single boot. See the [target evidence](tests/target/EVIDENCE.md). We do not publish evaluations of QNX-provided software (licence §4.6(i)).
 
@@ -29,7 +29,7 @@ on QNX 8.0 with uBPF and Resource Managers", author `kketchup777-cpu`). It walks
 reader through writing a steering-torque filter in C, compiling it to eBPF,
 testing it on the host with the uBPF interpreter, building a `can-gate` resource
 manager with `qcc`, and replacing the filter over `devctl` while the gate runs.
-The tutorial's `cg-ctl` stages and commits unsigned `.cgb` bundles; it is not the `sgctl` signed-policy protocol demonstrated on the main gateway. `codelab/render.py` includes the source files, and `codelab/test.sh` runs the host walkthrough. Its QNX programs (`can-gate`, `cg-ctl`, `cg-send`, `cg-ham-arm`) were compiled with the tutorial's own Makefile and SDP 8.0 `qcc`, and the walkthrough ran on QEMU `aarch64le`: the gate PID stayed the same through two commits while the identical spoofed infotainment frame went from PASS to DROP, a tampered bundle and a rollback were rejected, HAM restarted a killed gate on its saved filter, and a corrupted saved bundle left the restarted gate EMPTY. The target outputs shown in the tutorial are from that run; its security-policy step was not run with the `cg-*` tools. `./eval.sh` recompiles the programs when the local SDP image is present (`codelab:qnx-compile-aarch64le`). **PR to `qnx/codelabs`: prepared locally, not yet opened.**
+The tutorial's `cg-ctl` stages and commits unsigned `.cgb` bundles; it is not the `sgctl` signed-policy protocol demonstrated on the main gateway. `codelab/render.py` includes the source files, and `codelab/test.sh` runs the host walkthrough. Its QNX programs (`can-gate`, `cg-ctl`, `cg-send`, `cg-ham-arm`) were compiled with the tutorial's own Makefile and SDP 8.0 `qcc`, and the walkthrough ran on QEMU `aarch64le`: the gate PID stayed the same through two commits while the identical spoofed infotainment frame went from PASS to DROP, a tampered bundle and a rollback were rejected, HAM restarted a killed gate on its saved filter, and a corrupted saved bundle left the restarted gate EMPTY. The target outputs shown in the tutorial are from that run; its security-policy step was not run with the `cg-*` tools. `./eval.sh` recompiles the programs when the local SDP image is present (`codelab:qnx-compile-aarch64le`). **PR to `qnx/codelabs`: opened at [https://github.com/qnx/codelabs/pull/119](https://github.com/qnx/codelabs/pull/119)** (`node --test 'test/*.test.js'` 41/41 passing).
 
 ## Video
 
