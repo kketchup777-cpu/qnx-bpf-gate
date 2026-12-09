@@ -4,8 +4,9 @@ summary: Build a resource manager that decides every CAN frame with a small eBPF
 categories: Real-Time & Safety, Porting & Open Source
 tags: advanced
 platforms: QEMU
+published: 2026-12-09
 featured: false
-status: draft
+status: published
 authors: kketchup777-cpu
 feedback_link: https://github.com/qnx/codelabs/issues
 
@@ -15,7 +16,7 @@ feedback_link: https://github.com/qnx/codelabs/issues
 ## Overview
 Duration: 3:00
 
-> **Verification status — tutorial draft, upstream PR not yet opened.** `codelab/test.sh` checks the host walkthrough, not the tutorial's QNX resource manager or `cg-*` binaries. The QNX examples below are instructions and expected observations, **not captured target output**. The HAM and security-policy exercises have not been observed with the tutorial binaries.
+> **How this codelab was checked.** `codelab/test.sh` runs the host walkthrough. The QNX programs (`can-gate`, `cg-ctl`, `cg-send`, `cg-ham-arm`) were compiled from these sources with this tutorial's Makefile and `qcc` from QNX SDP 8.0, for `x86_64` and `aarch64le`, with no compiler warnings. The `aarch64le` build then ran on a QNX 8.0 QEMU `virt` image made with `mkqnximage --type=qemu --arch=aarch64le --secpol=no`. The outputs shown in "Run the gate and reload it live" and "Survive a crash with HAM" are what that run printed, with process IDs replaced by names such as `PID`. In that run the programs and bundles were placed in the image and copied to `/tmp` from there, so the SSH copy commands were not used. The security-policy step was **not** run with the `cg-*` tools.
 
 A vehicle gateway decides which CAN frames get through. Its rules change more often than its code does: a new
 steering limit, a new ID to block, or an attack seen last week. On most systems a rule change means a rebuild, a
@@ -43,7 +44,7 @@ The steps you'll go through:
 
 > aside positive
 >
-> **Signed gateway evidence, not a `cg-ctl` result.** Here `cg-ctl` stages and commits unsigned `.cgb` bundles using upstream uBPF. The main project's `sgctl` loads signed `SGSEALv1` policies into its own interpreter. In T3, HAM restarted that signed gateway on a copied development guest; it restored the same CAN policy and stayed latched until admin clear. In T4, on a separate enforcing IFS, both producers wrote their own ingress, admin read the control node, and all six forbidden opens returned `EPERM`. The [target evidence](../tests/target/EVIDENCE.md) describes those two runs. Neither exercised this tutorial. The tools and bundles are not interchangeable; run only one gateway at a time because both attach `/dev/can-gate`.
+> **Signed gateway evidence, not a `cg-ctl` result.** Here `cg-ctl` stages and commits unsigned `.cgb` bundles using upstream uBPF. The main project's `sgctl` loads signed `SGSEALv1` policies into its own interpreter. In T3, HAM restarted that signed gateway on a copied development guest; it restored the same CAN policy and stayed latched until admin clear. In T4, on a separate enforcing IFS, both producers wrote their own ingress, admin read the control node, and all six forbidden opens returned `EPERM`. A later unified secure-IFS run (T34) put both on one image. The [target evidence](../tests/target/EVIDENCE.md) describes those runs. None of them used this tutorial's `cg-*` tools. The tools and bundles are not interchangeable; run only one gateway at a time because both attach `/dev/can-gate`.
 
 ### What you'll learn
 
@@ -292,6 +293,11 @@ ls -l build/*.bin
 
 `steer_guard.bin` is 168 bytes (21 instructions). The bundle carries raw instructions, so the filter must not need
 relocations: no global variables, no maps, no helper calls.
+
+The sizes and digests in this codelab are those of the reference bytecode listed in the project's
+[`codelab/filters/prebuilt/SHA256SUMS`](../codelab/filters/prebuilt/SHA256SUMS). Another clang release can emit
+different instructions. Homebrew's LLVM 21, for example, emits 19 instructions for `steer_guard` and 7 for
+`shape_only`. Your digests then differ from the ones shown here, but the host walkthrough prints the same decisions.
 
 ### Golden vectors
 
@@ -1286,16 +1292,20 @@ COPYFILE_DISABLE=1 tar -cf - -C "$PWD/build/x86_64" can-gate cg-ctl cg-send \
     -C "$PWD/build" shape_only.cgb steer_guard.cgb tampered.cgb | tutorial_guest 'cd /tmp && tar -xf -'
 ```
 
-At the target console, as root, start the gate. The text blocks in this step describe expected results, not a recorded session. `PID` stands for the process ID you see locally.
+At the target console, as root, start the gate. The text blocks in this step are the output of the verification run
+on QEMU `aarch64le`. `PID` stands for the gate's process ID, which is different on every run.
 
 ```bash
 cd /tmp && export PATH=/tmp:$PATH
 can-gate &
+waitfor /dev/can-gate/ctl
 ls /dev/can-gate/in
 cg-ctl info
 ```
 
 ```text
+chassis
+infotainment
 gate pid PID  commit epoch 0  state EMPTY (drops all)
 ```
 
@@ -1352,7 +1362,8 @@ gate pid PID  commit epoch 2  state ACTIVE
 active: steer_guard v2  sha256 e269ac5b  21 insns (limit 1024)
 ```
 
-Check that the PID stays the same while the decision changes. Now try to load the tampered bundle and the older v1 again:
+Check that the PID stays the same while the decision changes. Now try to load the tampered bundle and the older v1 again.
+Each refusal also makes `cg-ctl` exit with status 3:
 
 ```bash
 cg-ctl stage tampered.cgb
@@ -1410,9 +1421,22 @@ int main(int argc, char **argv)
 }
 ```
 
-Make sure HAM runs on your image. If `pidin | grep ham` finds nothing, start it with `ham`. If your image doesn't
-include it, find the binary in your SDP target tree (`find $QNX_TARGET -name ham`) and add it to the image the way
-the next step adds the gate.
+Make sure HAM runs on your image. The file lists built into `mkqnximage` don't include it, so add the program and
+its library to the image. In your image folder, put these lines in `local/snippets/ifs_files.custom`, then rebuild
+the image with the `mkqnximage` command you used before (add `--build`):
+
+```text
+[uid=0 gid=0 perms=0555] usr/sbin/ham
+[uid=0 gid=0 perms=0555] usr/lib/libham.so.2
+```
+
+On the target, start HAM if `pidin -f an | grep -w ham` prints nothing. `-t none` and `-d` keep HAM's own log free of
+timestamps and routine messages:
+
+```bash
+ham -t none -d >/dev/null 2>&1 &
+waitfor /proc/ham
+```
 
 Save the program as `tools/cg-ham-arm.c`, build it and copy it over:
 
@@ -1432,13 +1456,43 @@ cg-send /dev/can-gate/in/infotainment 900 10
 cg-ctl counters
 ```
 
-**Target test, not yet observed:** record the original PID before arming HAM. Without starting another gate by hand, check for a different PID, the same filter digest, and a DROP for the infotainment frame. A manual restart tests recovery from the stored bundle, but does not show that HAM initiated recovery.
+```text
+HAM will restart can-gate (pid PID) with: /tmp/can-gate
+gate pid NEW_PID  commit epoch 1  state ACTIVE
+active: steer_guard v2  sha256 e269ac5b  21 insns (limit 1024)
+sent 10 frame(s), torque 900 cNm, to /dev/can-gate/in/infotainment
+chassis       rx 0  pass 0  drop 0
+infotainment  rx 10  pass 0  drop 10
+stage ok 1  rejected 0  commits 1  refused (secpol) 0
+```
+
+Nobody started the replacement gate by hand: HAM did, under a new PID. The new process put the saved bundle through
+stage and commit before it opened its paths, so it reports commit epoch 1 and `stage ok 1  commits 1`, with the
+same filter digest as before. Its frame counters start from zero, and the spoofed frames are dropped.
 
 > aside negative
 >
-> Corrupt the saved file (`printf '\001' | dd of=/dev/shmem/can-gate.lkg bs=1 seek=232 conv=notrunc 2>/dev/null`, the same code
-> byte as before) and repeat the restart test. Check for **EMPTY** and a DROP; the torn-file case is covered by the host test. A production
-> gate would fall back to a default bundle stored in the read-only image.
+> Now corrupt the saved file (the same code byte as before) and kill the gate again. HAM re-arms after each restart,
+> so it starts another gate:
+>
+> ```bash
+> printf '\001' | dd of=/dev/shmem/can-gate.lkg bs=1 seek=232 conv=notrunc 2>/dev/null
+> slay -s KILL can-gate
+> cg-ctl info
+> cg-send /dev/can-gate/in/infotainment 900 10
+> cg-ctl counters
+> ```
+>
+> ```text
+> gate pid NEWER_PID  commit epoch 0  state EMPTY (drops all)
+> sent 10 frame(s), torque 900 cNm, to /dev/can-gate/in/infotainment
+> chassis       rx 0  pass 0  drop 0
+> infotainment  rx 10  pass 0  drop 10
+> stage ok 0  rejected 1  commits 0  refused (secpol) 0
+> ```
+>
+> The new gate rejected the saved bundle at start-up and stays EMPTY, so every frame is dropped. The host test covers
+> the torn-file case. A production gate would fall back to a default bundle stored in the read-only image.
 
 ## Decide who may send and reload
 Duration: 12:00
@@ -1524,7 +1578,10 @@ on -T cg_infotain_t cg-ctl stage /tmp/steer_guard.cgb
 on -T cg_admin_t    cg-ctl counters
 ```
 
-**Target test, not yet observed:** first verify that the admin operations and the chassis sender succeed. The infotainment client should be refused at `open()` on the chassis path and on `ctl` (it lacks `observe`). Confirm that the refused operations did not change the frame or commit counters. Failure to start *any* typed process is a setup error, not evidence that the gate denied a request.
+**Not run with the `cg-*` tools.** This codelab's verification did not build or boot a policy image for
+`can-gate`, so this step has no recorded output. For a policy enforced on a target with the main project's signed
+gateway instead, see its [target evidence](../tests/target/EVIDENCE.md). When you run the step: first verify that
+the admin operations and the chassis sender succeed. The infotainment client should be refused at `open()` on the chassis path and on `ctl` (it lacks `observe`). Confirm that the refused operations did not change the frame or commit counters. Failure to start *any* typed process is a setup error, not evidence that the gate denied a request.
 
 > aside negative
 >

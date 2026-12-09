@@ -1,0 +1,29 @@
+# Additive delta to T4's already reviewed merged policy. No custom CAN grants.
+type sg_ham_t;
+type sg_ham_arm_t;
+allow_attach sg_ham_t { /proc/ham /proc/ham/.ctl };
+allow sg_ham_t self:ability {
+    nonroot pathspace public_channel spawn fork prot_exec map_fixed
+    event:0x100000 xprocess_query:0
+};
+allow sg_ham_t { sg_ham_t dumper_t__run }:channel connect;
+# Root-only abilities of the fixed setuid launcher, not of the HAM service
+# (which runs as UID 778 and has no setuid/spawn_setuid-to-root ability).
+allow sg_ham_t self:ability { settypeid:sg_gate_t spawn_setuid:0 spawn_setgid:0 };
+allow sg_ham_arm_t sg_ham_t:channel connect;
+# Reviewed subset of the t34u learning delta (t34u-learn.log), HAM types only.
+# Kept: what HAM itself and the arming client used on the legitimate path.
+# Dropped on review: derive_type sg_ham_t run sg_ham_t__run and settypeid:sg_ham_t__run
+# (HAM must keep sg_ham_t so secpollaunch selects /proc/boot/secpollaunch-sg_ham_t.cfg),
+# the generation-only allow_link default libsecpol.so.1, the dumper priority lines,
+# and the global "ability iofunc/read allow { root }". No application type is touched.
+allow sg_ham_t self:ability {
+    nonroot
+    mem_lock
+    priority:0-253
+    channel_connect:dumper_t
+    xprocess_mem_read:0
+};
+allow sg_ham_arm_t self:ability {
+    channel_connect:sg_ham_t
+};

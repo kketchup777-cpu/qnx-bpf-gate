@@ -20,6 +20,9 @@
 #   STAGE       staging dir                 (default staging)
 #   OBJ         object dir                  (default build-qnx)
 #   SEALED      sealed policy to stage      (default build/active.sealed)
+#   CODELAB     1 = also compile the codelab's QNX programs (can-gate, cg-*) with
+#               the tutorial's own Makefile via codelab/qnx_compile.sh (default 0;
+#               ./eval.sh runs the same check as codelab:qnx-compile-aarch64le)
 #
 # Notes on registry access (macOS, Docker Desktop):
 #   * The SDP image lives on GitLab, so `QNX_PULL=1` needs a `docker login
@@ -307,6 +310,22 @@ say "next:      secpol/README.md §2-§4 (compile policy, build IFS, verify with
 
 say "== building (mode: $MODE) =="
 run_in_sdp "$BUILD_BODY"
+
+# --- optional: the codelab's QNX programs ------------------------------------
+# Separate teaching programs (upstream uBPF), built in a temporary folder outside
+# the repository by codelab/qnx_compile.sh and deleted afterwards. A missing uBPF
+# clone or SDP image is a skip, never a pass.
+if [ "${CODELAB:-0}" = 1 ]; then
+    say ""
+    say "== codelab (CODELAB=1) =="
+    CL_RC=0
+    sh ./codelab/qnx_compile.sh || CL_RC=$?
+    case "$CL_RC" in
+        0) say "CODELAB BUILD OK: can-gate, cg-ctl, cg-send, cg-ham-arm (aarch64le, QNX 8.0)" ;;
+        3) say "SKIPPED: codelab compile (see the reason above); the gateway build is unaffected" ;;
+        *) say "ERROR: codelab compile failed (exit $CL_RC)"; exit 1 ;;
+    esac
+fi
 
 say ""
 say "== done =="

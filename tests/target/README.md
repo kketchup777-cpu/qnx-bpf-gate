@@ -32,4 +32,21 @@ Place `can-gate`, `sgctl`, `t4-probe`, `t4-matrix.sh`, `target-common.sh` and th
 2. Review the **entire** boot-policy delta. For the exact archived inputs, `python3 tests/target/t4-merge.py "$SEED" "$LEARNED" "$OUTPUT"` reproduces the reviewed merge and refuses different input hashes or an existing output file. The only new gate-specific permission was a connection from `sg_gate_t` to `devb_t` to read the sealed file. A development-only link grant for `libsecpol.so.1` was removed. Other SDKs / boot workloads may produce different policies: review those independently, not by changing the expected digests.
 3. In a separate image workspace build `mkqnximage --type=qemu --arch=aarch64le --secpol=secure --policy="$OUTPUT"`. In its post-startup hook run `sh /proc/boot/t4-matrix.sh secure /proc/boot /dev/shmem/check`. Boot **that** IFS and its disk; retain the build options and SHA-256 of the complete image and compiled policy for provenance. An immutable ID alone does not identify how an image was built. The test validates the installed policy, checks the real caller type/credentials, verifies each permitted operation and each forbidden open, and compares counters/identity before and after the negative cases. Record only functional test output. Stop the owned QEMU process on exit.
 
+## T34: HAM restart and the T4 matrix on one enforcing image
+
+[`t34-unified.guest`](t34-unified.guest) runs every step in one boot from trusted post-startup. It expects fixed IFS names: `/proc/boot/can-gate`, `sgctl`, `t4-probe`, `t4-pub`, `active.sealed` (the signed envelope, `0444`, `0:0`), `ham`, `libham.so.2`, `sg-ham-arm` and `secpollaunch-sg_ham_t.cfg`. Do **not** install `/etc/sealed-sdv/active.sealed`: the gate must start in its fail-safe so that the admin load sets generation 1 and stores the last-known-good copy.
+
+1. Policy: the reviewed T4 merge (step 2 above) followed by [`t34-ham.pol`](t34-ham.pol). That file defines `sg_ham_t` and `sg_ham_arm_t` only; it adds no rule for any application type. Its second half is the reviewed subset of a separate `--secpol=open` learning run that exercised only the legitimate HAM path; learning mode is not confinement.
+2. The `secpollaunch` configuration has exactly one section:
+
+   ```ini
+   [t34-gate]
+   cmd = /proc/boot/can-gate -k /proc/boot/t4-pub -l /dev/shmem/t4-telemetry
+   type = sg_gate_t
+   creds = 0:0
+   ```
+
+3. Build with `mkqnximage --type=qemu --arch=aarch64le --secpol=secure --policy="$MERGED"`, add the files above through `local/snippets/ifs_files.custom`, and call `/proc/boot/ksh /proc/boot/t34-unified.guest` from `post_start.custom`, printing its output between your own begin/end markers so that the boot console is not part of the record.
+4. Boot the image once. The script exits non-zero at the first unexpected result and prints `T34 UNIFIED PASS` only after: immutable policy, typed gate, admin load and LKG check, the full matrix, HAM registration, `kill -9`, a distinct `sg_gate_t` PID with `generation=1 … policy=0x9feab53c latched=1 panic_reason=7`, admin clear, one accept and one block, and the six forbidden opens again.
+
 The signed gateway and the codelab's `cg-*` binaries are different services; never run both on the same `/dev/can-gate` paths.

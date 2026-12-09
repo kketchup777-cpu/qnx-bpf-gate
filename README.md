@@ -22,11 +22,14 @@ bytes passed on chassis (rule 0) and were blocked on infotainment (rule 2). A re
 a manual process restart, the gate re-verified the last known good policy and
 started latched. A corrupt stored policy left it latched with no valid program.
 
-**Verified on target with the hardened gateway (`497dfaf`), on two separate images:**
+**Verified on target with the hardened gateway (`497dfaf`):**
 - **T3 — copied development guest:** after the gate was killed, HAM started a new process with the same signed CAN policy. It stayed latched until an admin cleared it; then identical steering frames passed on chassis and were blocked on infotainment.
 - **T4 — enforcing secure IFS:** with identical filesystem credentials, each producer could write only to its own ingress, and admin could inspect the control node. All six forbidden node opens returned `EPERM`; counters and policy info were unchanged.
+- **T34 — both on one enforcing secure IFS, one boot:** under immutable system policy `f1b37b28`, the T4 matrix passed (six `EPERM` opens, counters unchanged). Admin loaded the signed policy from a read-only IFS file, HAM (`sg_ham_t`) was armed, and `kill -9` of PID `356371` was followed by a HAM-started `sg_gate_t` PID `905235` with the same CAN policy `0x9feab53c`, generation 1, latched (`panic_reason=7`). After admin clear, identical frames gave one chassis accept and one infotainment block, and the six forbidden opens still returned `EPERM`. No application role gained a permission; only the HAM types were added to the policy.
 
-**Still pending, and not claimed:** HAM recovery on an enforcing secure IFS. A follow-up image passed the access matrix, but `sgctl load` could not open its signed input file. The run stopped before HAM registration. See the [target evidence and log digests](tests/target/EVIDENCE.md).
+T3 and T4 ran on separate images; T34 repeats both on one. See the [target evidence and log digests](tests/target/EVIDENCE.md).
+
+**Still pending, and not claimed:** recovery across a guest reboot, enforcement on a descriptor passed between types, admin mutations other than `load` and `clear` on the secure image, and an authenticated boot chain.
 
 ## Quick start (macOS or Linux)
 
@@ -95,7 +98,7 @@ there is no anti-rollback guarantee for an older, correctly signed envelope.
 | Resource manager (`resmgr_attach`, `io_write`, `devctl`) | Two ingress nodes bind identity; a separate control node accepts policy and latch commands. |
 | `SCHED_FIFO` | The gateway configures its single dispatch thread at priority 63. Policy swaps and frame decisions use that thread. |
 | `secpol` and custom class `can_gate` | The policy grants `send_chassis` to the chassis type and `send_infotainment` to the infotainment type. Only the admin type gets `observe`, `load`, `latch`, `clear`. T4 checked which nodes each role could open; it did not exercise admin mutations. |
-| High Availability Manager (HAM) | `sg-ham-arm` requests supervision from outside the gateway. T3 recorded HAM relaunching the gate after `SIGKILL`, without a manual relaunch or policy reload. |
+| High Availability Manager (HAM) | `sg-ham-arm` requests supervision from outside the gateway. T3 recorded HAM relaunching the gate after `SIGKILL`, without a manual relaunch or policy reload; T34 repeated this on the enforcing secure IFS, with HAM confined to its own `sg_ham_t` type and restarting through `secpollaunch`. |
 | Message passing | A writer submits frames without sharing gateway memory; a controller uses `devctl` to read counters or update policy. |
 
 ## Repository map
@@ -142,7 +145,7 @@ rendering telemetry as self-contained HTML. Running them does not boot QNX.
 
 ## Evidence of QNX use
 
-The first five target rows describe T2, an earlier build on an open image. T3 and T4 used the signed gateway from `497dfaf`, not the `cg-ctl` tutorial. The host checks do not boot any of these images.
+The first five target rows describe T2, an earlier build on an open image. T3, T4 and T34 used the signed gateway from `497dfaf`, not the `cg-ctl` tutorial. The host checks do not boot any of these images.
 
 | Evidence | Where to look | What was observed |
 |---|---|---|
@@ -153,6 +156,7 @@ The first five target rows describe T2, an earlier build on an open image. T3 an
 | QNX target: manual restart | `sg_gate_boot_from_lkg`; `sgctl info` and `clear` | Valid stored policy re-verified, latched for restart; clear resumed operation. Corrupt store: no valid policy. |
 | T3: HAM, copied development guest with policy pushed after boot | [Target evidence](tests/target/EVIDENCE.md): `sg-ham-arm`, `sgctl info`, telemetry | `CONDDEATH` registered for PID `659478`; after `SIGKILL`, HAM started PID `790550`. All three nodes returned with CAN policy `0x9feab53c`, generation 1, `panic_reason=7`. After admin clear: 1 accepted, 1 blocked. |
 | T4: access control, enforcing secure IFS | [Target evidence](tests/target/EVIDENCE.md): secure build, live type and node-open matrix | Immutable system policy `f7a78efd`; gate type `sg_gate_t`. Both producers wrote 16 bytes to their own node; admin read `info`/`stats`. Both cross-ingress opens, both producer opens of `ctl` and both admin ingress opens failed with `EPERM`. |
+| T34: HAM restart **and** access matrix on one enforcing secure IFS, one boot | [Target evidence](tests/target/EVIDENCE.md): [`t34-unified.guest`](tests/target/t34-unified.guest), [`t34-ham.pol`](tests/target/t34-ham.pol), transcript digest | Immutable system policy `f1b37b28`. Six `EPERM` opens with equal DAC, counters unchanged. HAM as `sg_ham_t` restarted killed PID `356371` as `sg_gate_t` PID `905235`: policy `0x9feab53c`, generation 1, `latched=1 panic_reason=7`. After admin clear: 1 accepted, 1 blocked; the six opens still `EPERM`. |
 | Host: safety core and instruction budget | `make selftest`, `./eval.sh`, `sabotage.py` | Cryptographic vectors, verifier rejection, counter conservation and fail-safe behavior. `sgate sim --summary` reports `maxpath` and `budget`. |
 | Licensed host tools: permission binding and HAM helper | `tests/host/lint_secpol_class.sh`, `tests/host/secpol_compile.sh`, `./qnx_build.sh` | Permission names match the driver; the real SDP compiler accepts the policy; the tools cross-build. These checks do not exercise a secure IFS or a HAM restart. |
 

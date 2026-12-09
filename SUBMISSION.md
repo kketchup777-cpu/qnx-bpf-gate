@@ -3,7 +3,7 @@
 Paste-ready answers for every field of the Devpost form, in form order. All links and
 figures in this file are final (public YouTube demo: 2:42, under the 3:00 judged window).
 
-Host results come from `./eval.sh`. Target results are labeled by run: T2 used an earlier gateway on an open QEMU image; T3 and T4 ran the signed gateway from `497dfaf` on separate QNX 8.0 `aarch64le` images. See the [target evidence](tests/target/EVIDENCE.md). We do not publish evaluations of QNX-provided software (licence §4.6(i)).
+Host results come from `./eval.sh`. Target results are labeled by run: T2 used an earlier gateway on an open QEMU image; T3 and T4 ran the signed gateway from `497dfaf` on separate QNX 8.0 `aarch64le` images, and T34 ran both checks on one enforcing secure IFS in a single boot. See the [target evidence](tests/target/EVIDENCE.md). We do not publish evaluations of QNX-provided software (licence §4.6(i)).
 
 ---
 
@@ -23,13 +23,13 @@ A QNX 8.0 resource manager that decides which CAN frames reach the actuator bus 
 
 **Automotive & Mobility**
 
-Bonus consideration, **Best Codelab / Tutorial**: `docs/CODELAB.md` is a draft
+Bonus consideration, **Best Codelab / Tutorial**: `docs/CODELAB.md` is a
 codelab in the `qnx/codelabs` front-matter format ("Hot-Reloadable Safety Filters
 on QNX 8.0 with uBPF and Resource Managers", author `kketchup777-cpu`). It walks a
 reader through writing a steering-torque filter in C, compiling it to eBPF,
 testing it on the host with the uBPF interpreter, building a `can-gate` resource
 manager with `qcc`, and replacing the filter over `devctl` while the gate runs.
-The tutorial's `cg-ctl` stages and commits unsigned `.cgb` bundles; it is not the `sgctl` signed-policy protocol demonstrated on the main gateway. `codelab/render.py` includes the source files, and `codelab/test.sh` runs the host walkthrough. The QNX steps describe expected behaviour, not captured results. **PR to `qnx/codelabs`: not yet opened.**
+The tutorial's `cg-ctl` stages and commits unsigned `.cgb` bundles; it is not the `sgctl` signed-policy protocol demonstrated on the main gateway. `codelab/render.py` includes the source files, and `codelab/test.sh` runs the host walkthrough. Its QNX programs (`can-gate`, `cg-ctl`, `cg-send`, `cg-ham-arm`) were compiled with the tutorial's own Makefile and SDP 8.0 `qcc`, and the walkthrough ran on QEMU `aarch64le`: the gate PID stayed the same through two commits while the identical spoofed infotainment frame went from PASS to DROP, a tampered bundle and a rollback were rejected, HAM restarted a killed gate on its saved filter, and a corrupted saved bundle left the restarted gate EMPTY. The target outputs shown in the tutorial are from that run; its security-policy step was not run with the `cg-*` tools. `./eval.sh` recompiles the programs when the local SDP image is present (`codelab:qnx-compile-aarch64le`). **PR to `qnx/codelabs`: prepared locally, not yet opened.**
 
 ## Video
 
@@ -159,6 +159,7 @@ and its self-test deletes a permission to prove it turns red.
   known good policy, latched with `panic_reason=7`.
 - **T3 — HAM on a copied development guest.** With the security policy pushed after boot, `sg-ham-arm` registered a death condition for PID `659478`. After `SIGKILL`, HAM launched PID `790550` as `sg_gate_t`, with all three nodes and the same signed CAN policy (`0x9feab53c`, generation 1). No manual relaunch or reload. It stayed latched with reason 7 until an admin cleared it; then identical steering frames produced one chassis pass and one infotainment block.
 - **T4 — confinement on a separate secure IFS.** The immutable **system** policy was `f7a78efd`. All three client types ran with EUID 777, EGID 0 and no supplementary groups; all three nodes were `0660`, owned by `0:0`. Both producers wrote 16 bytes to their own ingress; the chassis frame passed and the infotainment frame was blocked. Admin read `info` and `stats`. All six other role/node opens returned `EPERM`, with identical counters and policy info before and after the refused attempts.
+- **T34 — HAM restart and confinement on one secure IFS, one boot.** Immutable system policy `f1b37b28`. The full T4 matrix passed first (EUID 777, EGID 0, no supplementary groups; six `open() = -1, errno=1`; counters `accepted=1 blocked=1` unchanged). Admin loaded the signed envelope from a read-only file in the IFS, which stored the last-known-good copy. HAM ran confined as `sg_ham_t` and restarted through `secpollaunch` with a fixed IFS command. After `kill -9 356371`, HAM started PID `905235` as `sg_gate_t`: CAN policy `0x9feab53c`, generation 1, `latched=1 panic_reason=7`. After admin clear, identical `0x120` frames gave one chassis accept and one infotainment block, and the six forbidden opens still returned `EPERM`. The policy added rules only for the two HAM types; no application role gained a permission.
 - `secpol/gate.pol` compiles with SDP 8.0's own `secpolcompile`, and the
   previous draft's invented grammar is rejected, as a negative control.
 - `./eval.sh` runs the full adversarial suite with the host CLI and reports whether each case was rejected at the expected layer. It lists skipped checks separately.
@@ -276,8 +277,8 @@ Each QNX mechanism below does a job in the safety design:
 | `io_write` handler | same (`sg_qnx_io_write`) | frames enter only through message passing; there is no shared-memory path to the bus |
 | `devctl` with `__DIOT`/`__DIOF`/`__DIOTF` direction bits | same (`sg_qnx_io_devctl`), `c_gateway/include/sg_devctl.h` | `POLICY_LOAD`, `POLICY_INFO`, `PANIC_LATCH`, `LATCH_CLEAR`, `STATS`. A load is verified in a staging buffer and swapped in only on success, between two messages, because there is one dispatch thread. |
 | `SCHED_FIFO` via `SchedSet`, single dispatch thread | same (`dispatch_context_alloc` / `dispatch_block` / `dispatch_handler`) | the decision loop runs at priority 63; no thread pool, so no swap race |
-| QNX Security Policies: types, `allow_attach`, custom class `can_gate`, compiled with `secpolcompile` | `secpol/gate.pol`, binding in `sg_gate_qnx.c` (`secpol_get_permission`, `secpol_check_permission`) | the policy grants `send_chassis` or `send_infotainment` to the respective producer and `observe`, `load`, `latch`, `clear` to the admin. T4 recorded six unauthorized opens returning `EPERM`, plus both authorized ingress writes and admin reads. |
-| High Availability Manager (`ham_connect`, `ham_attach`, `ham_condition(CONDDEATH)`, `ham_action_restart`) | `c_gateway/src/sg_ham_arm.c` (`sg-ham-arm`) | after the registered process died in T3, HAM restarted it with its pinned key; the new gate restored the same CAN policy and waited for admin clear. |
+| QNX Security Policies: types, `allow_attach`, custom class `can_gate`, compiled with `secpolcompile` | `secpol/gate.pol`, binding in `sg_gate_qnx.c` (`secpol_get_permission`, `secpol_check_permission`) | the policy grants `send_chassis` or `send_infotainment` to the respective producer and `observe`, `load`, `latch`, `clear` to the admin. T4 recorded six unauthorized opens returning `EPERM`, plus both authorized ingress writes and admin reads; T34 repeated them on one image before and after a HAM restart. |
+| High Availability Manager (`ham_connect`, `ham_attach`, `ham_condition(CONDDEATH)`, `ham_action_restart`) | `c_gateway/src/sg_ham_arm.c` (`sg-ham-arm`) | after the registered process died in T3, HAM restarted it with its pinned key; the new gate restored the same CAN policy and waited for admin clear. In T34 the same happened on the enforcing secure IFS, with HAM in its own `sg_ham_t` type launching through `secpollaunch`. |
 | `/dev/shmem` | `sg_gate_qnx.c` (`sg_qnx_lkg_store`) | the last known good policy survives a restart of the gate |
 | QNX SDP 8.0 toolchain (`qcc`, `secpolcompile`, `mkqnximage`) | `qnx_build.sh`, `Makefile.qnx`, `tests/host/secpol_compile.sh` | cross-build to `aarch64le`, policy compilation, target image |
 
@@ -300,9 +301,9 @@ Details: `docs/COMPLIANCE.md`, `docs/COMPLIANCE_4_6_I.md`.
 
 ## Limitations, stated plainly
 
-- T3 shows one process-death recovery, not recovery after a guest reboot. T3 and T4 used different images. A combined test stopped before HAM registration: the admin client could not open the signed file it needed to prepare recovery state. No combined restart is claimed.
+- T3 and T34 each show one process-death recovery within a boot, not recovery after a guest reboot. T3 and T4 used different images; T34 combined both on one enforcing image after a first attempt stopped because the admin client could not open the on-disk signed file. T34 supplies that file read-only in the IFS instead of widening any role's access.
 - T4 shows typed access to the three nodes, not security of the boot chain, a production-hardened system policy, descriptor-transfer enforcement, or all admin operations.
-- The tutorial's target examples are unverified, not transcripts from the main gateway's QEMU run.
+- The tutorial's target outputs come from one QEMU `aarch64le` run of its own `cg-*` programs on an image without a security policy; its security-policy step has not been run with those programs.
 - The main gateway does not enforce a monotonic policy version. A damaged envelope or a signature copied from another policy is rejected; an older intact policy signed by the pinned key can still load.
 - There is no real CAN transceiver driver, no CAN FD and no AUTOSAR integration;
   frames arrive through `write()`.

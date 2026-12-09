@@ -502,6 +502,20 @@ else
   skip "codelab:self-test" "codelab/test.sh not executable"
 fi
 
+# The codelab's QNX programs, built with the tutorial's own Makefile by the real SDP 8.0 qcc.
+# Optional: SKIP (never PASS) without docker, the local qnx-sdp:8.0 image or the uBPF clone.
+# It builds in a temporary folder outside the repository and deletes it.
+CODELAB_QNX_RC=0
+./codelab/qnx_compile.sh -q >"$LOGDIR/codelab_qnx_compile.log" 2>&1 || CODELAB_QNX_RC=$?
+case "$CODELAB_QNX_RC" in
+  0) printf 'PASS  %s\n' "codelab:qnx-compile-aarch64le"; PASS=$((PASS + 1)) ;;
+  3) skip "codelab:qnx-compile-aarch64le" \
+       "$(sed -n 's/^SKIPPED codelab:qnx-compile - //p' "$LOGDIR/codelab_qnx_compile.log" | head -1)" ;;
+  *) printf 'FAIL  %s   (log: %s)\n' "codelab:qnx-compile-aarch64le" "$LOGDIR/codelab_qnx_compile.log"
+     tail -n 12 "$LOGDIR/codelab_qnx_compile.log" | sed 's/^/        /'
+     FAIL=$((FAIL + 1)); FAILED_NAMES+=("codelab:qnx-compile-aarch64le") ;;
+esac
+
 # ---------------------------------------------------------------------------
 section "result"
 # ---------------------------------------------------------------------------

@@ -1,0 +1,106 @@
+#!/bin/sh
+# T34 unified run: one enforcing secure IFS boot, T4 matrix + T3 HAM restart.
+# Prints functional facts only (types, PIDs, counters, digests, verdicts). No timing.
+set -u
+exec 2>&1
+die() { echo "T34U FAIL: $*"; exit 1; }
+ctl() { on -u 777:0 -T sg_admin_t /proc/boot/sgctl "$@"; }
+probe() { on -u 777:0 -T "$1" /proc/boot/t4-probe "$1" "/dev/can-gate/$2" "$3"; }
+gate_pids() { pidin -f an_ | awk '$2 ~ /(^|\/)can-gate$/ && $3=="sg_gate_t" {print $1}'; }
+deny6() {
+    probe sg_infotain_t in/chassis deny || die "infotain->chassis not EPERM"
+    probe sg_chassis_t in/infotainment deny || die "chassis->infotainment not EPERM"
+    probe sg_infotain_t ctl deny || die "infotain->ctl not EPERM"
+    probe sg_chassis_t ctl deny || die "chassis->ctl not EPERM"
+    probe sg_admin_t in/chassis deny || die "admin->chassis not EPERM"
+    probe sg_admin_t in/infotainment deny || die "admin->infotainment not EPERM"
+}
+frames2() {
+    probe sg_chassis_t in/chassis allow || die "chassis own-ingress write"
+    probe sg_infotain_t in/infotainment allow || die "infotain own-ingress write"
+}
+
+echo '== (a) immutable enforcing OS policy; typed gate'
+uname -srm
+secpol -Q
+test -s /proc/boot/secpol.bin && test ! -e /dev/secpolgenerate/policy && echo 'on-target policy binary present; generator absent'
+if [ -e /etc/sealed-sdv/active.sealed ]; then die 'unexpected on-disk boot policy'; fi
+echo 'no on-disk boot policy at /etc/sealed-sdv/active.sealed: gate starts in its fail-safe'
+ls -ln /proc/boot/active.sealed | awk '{print "signed input (read-only IFS):", $1, "owner=" $3 ":" $4, "bytes=" $5, $NF}'
+on -T sg_gate_t /proc/boot/can-gate -k /proc/boot/t4-pub -l /dev/shmem/t4-telemetry >/dev/shmem/t34-gate.log 2>&1 &
+n=0; until ctl info >/dev/null 2>&1; do n=$((n+1)); [ "$n" -lt 15 ] || die 'gate not ready'; sleep 1; done
+cat /dev/shmem/t34-gate.log
+pidin -f an_ | grep can-gate
+p1=$(gate_pids); case "$p1" in ''|*[!0-9]*) die "no single sg_gate_t can-gate PID";; esac
+echo "PID1=$p1 type=sg_gate_t"
+ctl info
+
+echo '== (c1) sg_admin_t loads the signed policy from the read-only IFS input; LKG store'
+ctl load /proc/boot/active.sealed || die 'admin load'
+lkg=/dev/shmem/sealed-sdv.lkg
+test -s "$lkg" || die 'LKG not stored'
+echo "LKG bytes=$(wc -c <"$lkg" | tr -d ' ') epoch=$(cat "$lkg.epoch")"
+if command -v cmp >/dev/null 2>&1; then
+    cmp -s /proc/boot/active.sealed "$lkg" && echo 'LKG byte-identical to the signed input (cmp)' || die 'LKG differs'
+else
+    a=$(cksum </proc/boot/active.sealed); b=$(cksum <"$lkg")
+    [ "$a" = "$b" ] && echo "LKG cksum equals the signed input: $a" || die 'LKG differs'
+fi
+ctl clear || die 'admin clear'
+ctl info
+
+echo '== (b) equal-DAC 3x3 matrix (EUID 777, EGID 0, no supplementary groups)'
+probe sg_admin_t ctl allow || die 'admin ctl open'
+ctl stats
+frames2
+before=$(ctl stats); info=$(ctl info)
+printf 'before denied opens: %s\n%s\n' "$before" "$info"
+case "$before" in 'accepted=1 blocked=1 dropped=0 faults=0 tamper=0 '*) :;; *) die 'unexpected decision counters';; esac
+deny6
+after=$(ctl stats); info2=$(ctl info)
+printf 'after denied opens: %s\n%s\n' "$after" "$info2"
+[ "$before" = "$after" ] && [ "$info" = "$info2" ] || die 'denied opens changed state'
+cat /dev/shmem/t4-telemetry
+echo 'T4 matrix PASS on this boot'
+
+echo '== (c2) HAM as sg_ham_t; libham CONDDEATH restart armed for PID1'
+on -T sg_ham_t -u 778:778 /proc/boot/ham -t none -s /proc/boot/secpollaunch >/dev/shmem/t34-ham.out 2>&1 &
+n=0; until [ -e /proc/ham ]; do n=$((n+1)); [ "$n" -lt 15 ] || { grep -Eiv 'time|clock|sec' /dev/shmem/t34-ham.out; die 'HAM not attached'; }; sleep 1; done
+pidin -f an_ | awk '$2 ~ /(^|\/)ham$/ {print}'
+echo 'restart config (fixed, in IFS): /proc/boot/secpollaunch-sg_ham_t.cfg'
+cat /proc/boot/secpollaunch-sg_ham_t.cfg
+if ! on -T sg_ham_arm_t /proc/boot/sg-ham-arm "$p1" t34-gate; then
+    grep -Ei 'denied|not permitted|no such|unable|fail|error' /dev/shmem/t34-ham.out | grep -Eiv 'time|clock|sec|[0-9](ms|us|ns)' || :
+    die 'HAM registration'
+fi
+
+echo '== (d) kill -9 PID1; no manual relaunch, no reload'
+echo "kill -9 $p1"
+kill -9 "$p1"
+n=0
+while :; do
+    p2=$(gate_pids)
+    case "$p2" in ''|*[!0-9]*|"$p1") :;; *) break;; esac
+    n=$((n+1)); [ "$n" -lt 30 ] || { grep -Ei 'denied|not permitted|no such|unable|fail|error' /dev/shmem/t34-ham.out | grep -Eiv 'time|clock|sec' || :; die 'no distinct typed replacement'; }
+    sleep 1
+done
+pidin -f an_ | grep can-gate
+info=$(ctl info)
+printf 'PID1=%s PID2=%s %s\n' "$p1" "$p2" "$info"
+[ "$p1" != "$p2" ] || die 'same PID'
+case "$info" in *'generation=1 '*'policy=0x9feab53c latched=1 panic_reason=7') :;; *) die 'restart identity/latch';; esac
+echo 'restart: distinct sg_gate_t PID, generation=1, policy=0x9feab53c, latched (panic_reason=7)'
+
+echo '== (e) sg_admin_t clears the latch; identical 0x120 frames'
+ctl clear || die 'admin clear after restart'
+ctl info
+frames2
+post=$(ctl stats); echo "$post"
+case "$post" in 'accepted=1 blocked=1 dropped=0 faults=0 tamper=0 '*) :;; *) die 'post-restart decisions';; esac
+tail -n 2 /dev/shmem/t4-telemetry
+
+echo '== (f) post-restart: forbidden cross-role opens still EPERM'
+deny6
+[ "$post" = "$(ctl stats)" ] || die 'denied opens changed counters after restart'
+ctl stats; ctl info
+echo 'T34 UNIFIED PASS'

@@ -51,7 +51,7 @@ disagrees with the published RFC 8032 bytes.
 
 ## What a reviewer should be sceptical about
 
-* **Separate images.** T3 demonstrated one HAM restart. T4 demonstrated six refused opens with the same DAC credentials as authorized callers. A follow-up on a secure image stopped before HAM registration. Neither a combined restart nor enforcement on a transferred descriptor has been shown.
+* **Separate images, then one.** T3 demonstrated one HAM restart. T4 demonstrated six refused opens with the same DAC credentials as authorized callers. A first follow-up on a secure image stopped before HAM registration; the second (T34) showed both on one enforcing image in a single boot. Enforcement on a transferred descriptor has not been shown.
 * **No third-party security review.** The Ed25519 and verifier code is checked
   against published vectors and mutation-tested, which is not the same as an
   audit.

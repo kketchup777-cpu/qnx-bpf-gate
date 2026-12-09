@@ -9,10 +9,12 @@ We publish what our gateway decided: frames accepted, blocked or dropped, the ru
 | Environment | What ran |
 |---|---|
 | Host | The C gateway core and host driver; the Rust authoring and viewer tools; the spec → signed policy → gateway → telemetry flow; unit tests, fault injection and the codelab's host walkthrough. |
-| Licensed QNX SDP 8.0 | `qcc` cross-build of the project's `can-gate`, `sgctl`, `sgsend` and `sg-ham-arm` for `aarch64le`; `secpolcompile` checks policy grammar, not access decisions. |
+| Licensed QNX SDP 8.0 | `qcc` cross-build of the project's `can-gate`, `sgctl`, `sgsend` and `sg-ham-arm` for `aarch64le`, and of the codelab's `can-gate`, `cg-ctl`, `cg-send` and `cg-ham-arm`; `secpolcompile` checks policy grammar, not access decisions. |
+| QEMU QNX 8.0 `aarch64le`, codelab programs | The tutorial walkthrough (reload, tamper and rollback rejection, HAM restart, corrupted saved bundle) on an image without a security policy. The tutorial shows its printed decisions, counters, epochs and digest prefixes, with PIDs replaced by names. |
+| QEMU QNX 8.0 `aarch64le`, signed gateway `497dfaf` (T3, T4, T34) | Typed `can-gate`, `sgctl`, `sg-ham-arm` and a probe client; the transcripts record PIDs, types, `errno` values, counters, policy identities and verdicts. Raw transcripts, images and licensed binaries stay outside git; [EVIDENCE.md](../tests/target/EVIDENCE.md) lists their SHA-256 digests. |
 | Historical QEMU QNX 8.0 run, previous binary | Three resource-manager paths, signed policy load over `devctl`, different verdicts for identical frames on different ingress paths, a rejected update leaving the previous policy active, and a **manual** restart which re-verified the stored policy and came up latched. That guest did not use an enforcing policy. It is not evidence for the current typed access checks. |
 
-[T3 and T4](../tests/target/EVIDENCE.md) demonstrated a HAM-driven restart and type-based open denials on separate images. A combined secure-image restart remains unverified. The signed-policy format checks authenticity, not freshness: an older, intact policy signed by the pinned key can still load.
+[T3 and T4](../tests/target/EVIDENCE.md) demonstrated a HAM-driven restart and type-based open denials on separate images. [T34](../tests/target/EVIDENCE.md) then showed both on one enforcing secure IFS in a single boot (immutable system policy `f1b37b28`; restart from PID `356371` to PID `905235`; the six forbidden opens returned `EPERM` before and after the restart). Its record contains PIDs, counters, policy identities, SHA-256 digests and pass/fail lines only; the capture starts after the boot console, so no boot banner or timestamp is included. The signed-policy format checks authenticity, not freshness: an older, intact policy signed by the pinned key can still load.
 
 ## Reproduce the checks
 
