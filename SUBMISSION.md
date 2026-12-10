@@ -1,7 +1,7 @@
 # Devpost submission — QNX Global Hackathon 2026
 
 Paste-ready answers for every field of the Devpost form, in form order. All links and
-figures in this file are final (public YouTube demo: 2:48, under the 3:00 judged window).
+figures in this file are final (public YouTube demo: 2:27, under the 3:00 judged window).
 
 Host results come from `./eval.sh`. Target results are labeled by run: T2 used an earlier gateway on an open QEMU image; T3 and T4 ran the signed gateway from `497dfaf` on separate QNX 8.0 `aarch64le` images, and T34 ran both checks on one enforcing secure IFS in a single boot. See the [target evidence](tests/target/EVIDENCE.md). We do not publish evaluations of QNX-provided software (licence §4.6(i)).
 
@@ -34,7 +34,7 @@ The tutorial's `cg-ctl` stages and commits unsigned `.cgb` bundles; it is not th
 ## Video
 
 ```
-https://youtu.be/T8yKxdNHzF0
+https://youtu.be/ZSMMkNdnmUQ
 ```
 
 ## Try it out
@@ -197,7 +197,7 @@ models:
 | Claude Opus 5.5 | architecture and integration design, codelab, README and this submission text, demo script, adversarial review against the judging criteria |
 
 Verification uses `eval.sh`, `sabotage.py`, `verify_claims.py` and golden vectors from an independent Python implementation. We report separately which paths ran on QNX. The demo video uses a synthetic voice
-(Kokoro v1.0 local neural TTS, `am_michael`) and was assembled by AI agents from real command output and target logs. Details:
+(Kokoro v1.0 local neural TTS, `am_michael`) and was assembled by AI agents. Its screen is an unedited asciinema recording of booting the secure T34 image under `qemu-system-aarch64` and reading the guest console. Details:
 `docs/AI_DISCLOSURE.md`.
 
 ---

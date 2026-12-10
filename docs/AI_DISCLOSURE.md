@@ -21,7 +21,8 @@ Ordinary local tooling: `cc`/clang, `cargo`, `python3`, `make`, Docker, QNX SDP
 8.0 (`qcc`, `secpolcompile`, `mkqnximage`), `qemu-system-aarch64`.
 
 The demo video's narration is a synthetic voice (Kokoro v1.0 local neural TTS, `am_michael`), and the video was
-assembled by AI agents from real command output and real target logs.
+assembled by AI agents. Its screen is an unedited asciinema recording of booting the secure T34 image under
+`qemu-system-aarch64` and reading the guest console (2026-12-10 replacement for the earlier slide-based cut).
 
 ## How the work was organised
 
