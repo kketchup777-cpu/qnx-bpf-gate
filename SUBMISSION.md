@@ -1,7 +1,7 @@
 # Devpost submission — QNX Global Hackathon 2026
 
 Paste-ready answers for every field of the Devpost form, in form order. All links and
-figures in this file are final (public YouTube demo: 2:46, under the 3:00 judged window).
+figures in this file are final (public YouTube demo: 2:48, under the 3:00 judged window).
 
 Host results come from `./eval.sh`. Target results are labeled by run: T2 used an earlier gateway on an open QEMU image; T3 and T4 ran the signed gateway from `497dfaf` on separate QNX 8.0 `aarch64le` images, and T34 ran both checks on one enforcing secure IFS in a single boot. See the [target evidence](tests/target/EVIDENCE.md). We do not publish evaluations of QNX-provided software (licence §4.6(i)).
 
